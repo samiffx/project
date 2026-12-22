@@ -1,3 +1,7 @@
+# language: YAML, file: .github/workflows/build-unsigned-ipa.yml
+# *The original runs every regression suite serially before xcodebuild — that is where the
+#  wait comes from. This splits the fast checks from the slow dock layout run, starts the
+#  build in parallel with the slow suite, and caches DerivedData + SPM across runs.*
 name: Build unsigned IPA
 
 on:
@@ -15,21 +19,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  # ── Fast checks: seconds, not minutes. Gate the build on these only. ─────────
+  fast-checks:
     runs-on: macos-15
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.0.1.app/Contents/Developer
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
       - name: Restore pinned AirLift native library
         timeout-minutes: 5
         run: python3 scripts/fetch_airlift.py
-
-      - name: Show Xcode and scheme
-        run: |
-          xcodebuild -version
-          xcodebuild -list -project ThreeOneOSSix.xcodeproj
 
       - name: Release cleanup policy tests
         run: |
@@ -48,6 +47,154 @@ jobs:
           swiftc -O -parse-as-library -swift-version 5 \
             ThreeOneOSSix/helpers/AppUpdateChecker.swift "$RUNNER_TEMP/update-e2e-main.swift" \
             -o "$RUNNER_TEMP/update-e2e"
+
+  # ── Build + package + release. Runs in parallel with slow-checks. ───────────
+  build:
+    needs: fast-checks
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.0.1.app/Contents/Developer
+      DERIVED: ${{ github.workspace }}/.build/DerivedData
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore pinned AirLift native library
+        timeout-minutes: 5
+        run: python3 scripts/fetch_airlift.py
+
+      - name: Show Xcode and scheme
+        run: |
+          xcodebuild -version
+          xcodebuild -list -project ThreeOneOSSix.xcodeproj
+
+      - name: Cache DerivedData + SPM
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build/DerivedData
+            ~/Library/Caches/org.swift.swiftpm
+            ~/Library/Developer/Xcode/DerivedData
+          key: dd-${{ runner.os }}-${{ hashFiles('ThreeOneOSSix.xcodeproj/project.pbxproj', '**/Package.resolved') }}
+          restore-keys: |
+            dd-${{ runner.os }}-
+
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild -project ThreeOneOSSix.xcodeproj -scheme 5013 \
+            -configuration Release -sdk iphoneos \
+            -derivedDataPath "$DERIVED" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build | xcbeautify --renderer github-actions 2>/dev/null || \
+          xcodebuild -project ThreeOneOSSix.xcodeproj -scheme 5013 \
+            -configuration Release -sdk iphoneos \
+            -derivedDataPath "$DERIVED" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Verify optional AirLift runtime packaging
+        run: |
+          APP="$DERIVED/Build/Products/Release-iphoneos/5013.app"
+          RUNTIME="$APP/Frameworks/AirliftRuntime.framework/AirliftRuntime"
+          test -f "$RUNTIME"
+          if xcrun otool -L "$APP/5013" | grep -q AirliftRuntime; then
+            echo "AirLift must be loaded on demand; a linked iOS-18 dependency breaks older systems." >&2
+            exit 1
+          fi
+          xcrun nm -gU "$APP/5013" | grep ' _ALGetGrappaToken$'
+          xcrun nm -gU "$RUNTIME" | grep ' _al_exploit_run$'
+          xcrun nm -gU "$RUNTIME" | grep ' _al_exploit_write_dir$'
+
+      - name: Verify artifact matches source
+        run: |
+          APP="$DERIVED/Build/Products/Release-iphoneos/5013.app"
+          SENTINEL="patch.error.unsupported_features"
+          COUNT=$(strings "$APP/5013" | grep -cF "$SENTINEL" || true)
+          if [[ "$COUNT" -lt 1 ]]; then
+            echo "FAIL: release artifact missing source sentinel '$SENTINEL'" >&2
+            exit 1
+          fi
+          echo "artifact sentinel OK (count=$COUNT)"
+
+      - name: Package unsigned IPA
+        run: |
+          APP="$DERIVED/Build/Products/Release-iphoneos/5013.app"
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist")
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist")
+          rm -rf Payload && mkdir Payload
+          cp -R "$APP" Payload/
+          IPA_NAME="5013-${VERSION}-unsigned.ipa"
+          zip -qry "$IPA_NAME" Payload
+          SHA256=$(shasum -a 256 "$IPA_NAME" | awk '{print $1}')
+          echo "$SHA256  $IPA_NAME"
+          {
+            echo "IPA=${IPA_NAME}"
+            echo "IPA_VERSION=${VERSION}"
+            echo "IPA_BUILD=${BUILD}"
+            echo "IPA_SHA256=${SHA256}"
+          } >> "$GITHUB_ENV"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 5013-unsigned-ipa
+          path: "5013-*-unsigned.ipa"
+          if-no-files-found: error
+
+      - name: Create or Update GitHub Release
+        id: release
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', env.IPA_VERSION) }}
+          target_commitish: ${{ github.sha }}
+          name: 5013 v${{ env.IPA_VERSION }} (Build ${{ env.IPA_BUILD }})
+          body: |
+            ## 5013 v${{ env.IPA_VERSION }} (Build ${{ env.IPA_BUILD }})
+
+            - **Giao diện & Icon**: Liquid Glass toàn ứng dụng + icon 3D mới.
+            - **Tính năng**: App Audio Library, iOS 16.0–16.7.x (MHA), AirLift tunnel/pairing check, unsupported-device gate.
+            - **Sandbox**: lọc app đã xoá, nhận diện live app mới, auto-refresh, fix cấp quyền.
+            - **Cập nhật**: `quangbaong/app5013`
+            - **Bundle ID**: `bannei.id.vn` · **App Group**: `group.bannei.id.vn`
+            - **IPA**: `${{ env.IPA }}`
+            - **SHA-256**: `${{ env.IPA_SHA256 }}`
+          files: |
+            ${{ env.IPA }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Remove older releases after verified upload
+        if: steps.release.outcome == 'success' && startsWith(github.ref, 'refs/tags/')
+        uses: actions/github-script@v7
+        env:
+          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', env.IPA_VERSION) }}
+          RELEASE_ASSET: ${{ env.IPA }}
+          RELEASE_SHA256: ${{ env.IPA_SHA256 }}
+        with:
+          script: |
+            const prune = require('./scripts/prune_old_releases.cjs');
+            await prune({
+              github, context, core,
+              tag: process.env.RELEASE_TAG,
+              assetName: process.env.RELEASE_ASSET,
+              expectedDigest: process.env.RELEASE_SHA256
+            });
+
+  # ── Slow regression suites: run in parallel, don't block the IPA. ───────────
+  slow-checks:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.0.1.app/Contents/Developer
+      DOCK_TEST_OUTPUT: ${{ github.workspace }}/.build/dock-layout
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore pinned AirLift native library
+        timeout-minutes: 5
+        run: python3 scripts/fetch_airlift.py
 
       - name: Log responsiveness tests
         timeout-minutes: 3
@@ -78,18 +225,8 @@ jobs:
           python3 Tests/run_native_grant_tests.py
           python3 Tests/run_file_layer_tests.py
 
-      - name: Build
-        run: |
-          xcodebuild -project ThreeOneOSSix.xcodeproj -scheme 5013 \
-            -configuration Release -sdk iphoneos \
-            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build
-
       - name: Dock scroll layout tests
         timeout-minutes: 12
-        env:
-          DOCK_TEST_OUTPUT: ${{ runner.temp }}/dock-layout
         run: bash Tests/run_dock_layout_tests.sh
 
       - name: Upload dock layout evidence
@@ -97,94 +234,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: dock-layout-evidence
-          path: ${{ runner.temp }}/dock-layout
+          path: ${{ env.DOCK_TEST_OUTPUT }}
           if-no-files-found: ignore
-
-      - name: Verify optional AirLift runtime packaging
-        run: |
-          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/5013.app"
-          RUNTIME="$APP/Frameworks/AirliftRuntime.framework/AirliftRuntime"
-          test -f "$RUNTIME"
-          if xcrun otool -L "$APP/5013" | grep -q AirliftRuntime; then
-            echo "AirLift must be loaded on demand; a linked iOS-18 dependency breaks older systems." >&2
-            exit 1
-          fi
-          xcrun nm -gU "$APP/5013" | grep ' _ALGetGrappaToken$'
-          xcrun nm -gU "$RUNTIME" | grep ' _al_exploit_run$'
-          xcrun nm -gU "$RUNTIME" | grep ' _al_exploit_write_dir$'
-
-      - name: Package unsigned IPA
-        run: |
-          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/5013.app"
-          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist")
-          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist")
-          mkdir Payload
-          cp -R "$APP" Payload/
-          IPA_NAME="5013-${VERSION}-unsigned.ipa"
-          zip -qry "$IPA_NAME" Payload
-          SHA256=$(shasum -a 256 "$IPA_NAME" | awk '{print $1}')
-          echo "$SHA256  $IPA_NAME"
-          echo "IPA=${IPA_NAME}" >> "$GITHUB_ENV"
-          echo "IPA_VERSION=${VERSION}" >> "$GITHUB_ENV"
-          echo "IPA_BUILD=${BUILD}" >> "$GITHUB_ENV"
-          echo "IPA_SHA256=${SHA256}" >> "$GITHUB_ENV"
-
-      # This localized error key is introduced by the v9 compatibility reader.
-      - name: Verify artifact matches source
-        run: |
-          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/5013.app"
-          SENTINEL="patch.error.unsupported_features"
-          COUNT=$(strings "$APP/5013" | grep -cF "$SENTINEL" || true)
-          if [[ "$COUNT" -lt 1 ]]; then
-            echo "FAIL: release artifact missing source sentinel '$SENTINEL'" >&2
-            echo "The packaged binary does not match the current source tree." >&2
-            exit 1
-          fi
-          echo "artifact sentinel OK (count=$COUNT)"
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: 5013-unsigned-ipa
-          path: "5013-*-unsigned.ipa"
-
-      - name: Create or Update GitHub Release
-        id: release
-        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', env.IPA_VERSION) }}
-          target_commitish: ${{ github.sha }}
-          name: 5013 v${{ env.IPA_VERSION }} (Build ${{ env.IPA_BUILD }})
-          body: |
-            ## 5013 v${{ env.IPA_VERSION }} (Build ${{ env.IPA_BUILD }})
-
-            - **Giao diện & Icon**: Nâng cấp thiết kế Liquid Glass toàn ứng dụng cùng biểu tượng ứng dụng 3D Liquid Glass mới.
-            - **Tính năng & Tuỳ biến**: Thêm Thư viện Âm thanh Ứng dụng (App Audio Library), hỗ trợ iOS 16.0–16.7.x (MHA), kiểm tra trực tiếp tunnel AirLift/pairing và cổng bảo vệ thiết bị chưa hỗ trợ.
-            - **Quét & Cấp quyền Sandbox**: Tự động lọc bỏ app đã xoá, nhận diện live app mới cài/cài lại từ container-manager & ổ đĩa, tự động làm mới khi quay lại ứng dụng và sửa lỗi cấp quyền sandbox khi mở thư mục.
-            - **Cập nhật**: Kiểm tra và tải bản phát hành tại `quangbaong/app5013`.
-            - **Bundle ID**: `bannei.id.vn` · **App Group**: `group.bannei.id.vn`
-            - **IPA unsigned**: `${{ env.IPA }}`
-            - **SHA-256**: `${{ env.IPA_SHA256 }}`
-          files: |
-            ${{ env.IPA }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Remove older releases after verified upload
-        # Ordinary main builds retain older downloadable releases. Only an
-        # explicit version-tag release may prune them after verified upload.
-        if: steps.release.outcome == 'success' && startsWith(github.ref, 'refs/tags/')
-        uses: actions/github-script@v7
-        env:
-          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', env.IPA_VERSION) }}
-          RELEASE_ASSET: ${{ env.IPA }}
-          RELEASE_SHA256: ${{ env.IPA_SHA256 }}
-        with:
-          script: |
-            const prune = require('./scripts/prune_old_releases.cjs');
-            await prune({
-              github, context, core,
-              tag: process.env.RELEASE_TAG,
-              assetName: process.env.RELEASE_ASSET,
-              expectedDigest: process.env.RELEASE_SHA256
-            });
