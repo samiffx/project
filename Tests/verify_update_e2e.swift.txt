@@ -1,0 +1,79 @@
+import Foundation
+
+// Manual post-release check against the public API, compiled together with the
+// production AppUpdateChecker. No GitHub credentials are sent by either probe.
+@main
+struct UpdateReleaseVerification {
+    private struct Release: Decodable {
+        struct Asset: Decodable {
+            let name: String
+            let state: String
+            let size: Int
+        }
+
+        let tag_name: String
+        let html_url: String
+        let draft: Bool
+        let prerelease: Bool
+        let assets: [Asset]
+    }
+
+    private static var checks = 0
+    private static var failures = 0
+
+    private static func expect(_ condition: Bool, _ message: String) {
+        checks += 1
+        if !condition {
+            failures += 1
+            print("FAIL: \(message)")
+        }
+    }
+
+    static func main() async {
+        let expected = AppUpdateChecker.normalize(
+            ProcessInfo.processInfo.environment["EXPECTED_RELEASE_VERSION"] ?? "3.2.18"
+        )
+        var request = URLRequest(url: AppUpdateChecker.apiURL)
+        request.timeoutInterval = 15
+        request.setValue("5013", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                print("FAIL: public latest release is not reachable: \(response)")
+                exit(1)
+            }
+            let release = try JSONDecoder().decode(Release.self, from: data)
+            expect(release.tag_name == "v\(expected)", "latest tag is v\(expected), got \(release.tag_name)")
+            expect(!release.draft && !release.prerelease, "latest release is published and stable")
+            let expectedURL = "https://github.com/quangbaong/app5013/releases/tag/v\(expected)"
+            expect(release.html_url == expectedURL, "release page is hosted on app5013")
+            for name in ["5013-\(expected)-unsigned.ipa", "SHA256SUMS.txt"] {
+                expect(release.assets.contains { $0.name == name && $0.state == "uploaded" && $0.size > 0 },
+                       "published release contains completed asset \(name)")
+            }
+
+            expect(AppUpdateChecker.normalize(release.tag_name) == expected, "production normalization reads the published version")
+            expect(!AppUpdateChecker.isNewer(release.tag_name, than: expected), "same-version installation does not receive an update")
+            expect(AppUpdateChecker.isNewer(release.tag_name, than: "3.2.17"), "3.2.17 installation receives the newer release")
+
+            let shouldOffer = AppUpdateChecker.isNewer(release.tag_name, than: AppUpdateChecker.currentVersion)
+            switch await AppUpdateChecker.checkWithOutcome() {
+            case .updateAvailable(let offer):
+                expect(shouldOffer && offer.version == expected && offer.url.absoluteString == expectedURL,
+                       "production probe returns the public release offer")
+            case .upToDate:
+                expect(!shouldOffer, "production probe only reports up-to-date for a current installation")
+            case .failure(let reason):
+                expect(false, "production probe failed: \(reason)")
+            }
+        } catch {
+            print("FAIL: public release check failed: \(error)")
+            exit(1)
+        }
+
+        print(failures == 0 ? "PASS: \(checks) public release checks" : "FAILED: \(failures)/\(checks)")
+        exit(failures == 0 ? 0 : 1)
+    }
+}
