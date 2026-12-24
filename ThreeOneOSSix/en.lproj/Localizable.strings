@@ -26,12 +26,12 @@
 "common.finish" = "Finish";
 
 "update.title" = "Update available";
-"update.message" = "5013 %@ is available on GitHub.";
+"update.message" = "Yumi Fov %@ is available on GitHub.";
 "update.agree" = "OK";
 "update.dismiss" = "Don't show again";
 "patch.error.wrong_password" = "Incorrect password.";
 
-"attribution.title" = "About 5013";
+"attribution.title" = "About Yumi Fov";
 "attribution.subtitle" = "Project information";
 "attribution.link_section" = "Project link";
 "attribution.url" = "URL";
@@ -158,13 +158,13 @@
 "patch.private_hidden_title" = "Private Patch";
 "patch.private_hidden_message" = "The author has hidden this patch’s files and target paths. You can apply or restore it without viewing its contents.";
 "patch.target_bundle" = "Target Bundle";
-"patch.workspace_bundle_footer" = "5013 creates this bundle folder in the editable patch workspace. Container UUIDs are never stored.";
+"patch.workspace_bundle_footer" = "Yumi Fov creates this bundle folder in the editable patch workspace. Container UUIDs are never stored.";
 "patch.captured_content" = "Captured Content";
-"patch.workspace_edit_footer" = "After creation, manage the complete bundle tree from the 5013 workspace in Files.";
+"patch.workspace_edit_footer" = "After creation, manage the complete bundle tree from the Yumi Fov workspace in Files.";
 "patch.workspace" = "Workspace";
 "patch.open_workspace" = "Open Patch Files";
-"patch.workspace_detail_footer" = "Edit this bundle tree directly. Apply and Export automatically synchronize it into the encrypted .5013 package.";
-"patch.legacy_footer" = "Legacy v1 patch. It remains fully usable in this version of 5013.";
+"patch.workspace_detail_footer" = "Edit this bundle tree directly. Apply and Export automatically synchronize it into the encrypted .Yumi Fov package.";
+"patch.legacy_footer" = "Legacy v1 patch. It remains fully usable in this version of Yumi Fov.";
 "patch.files" = "Files";
 "patch.folders" = "Folders";
 "patch.size" = "Patch size";
@@ -212,11 +212,11 @@
 "patch.restore_confirm_title" = "Restore original files?";
 "patch.restore_confirm_message" = "Close target apps first. Files return to their pre-patch state; patch-created files are removed.";
 "patch.restore_changed_title" = "Some files have changed";
-"patch.restore_changed_message" = "%lld files changed after the patch was applied:\n%@\n\n5013 will snapshot their current state and roll everything back if restoration fails.";
-"patch.restore_changed_private_message" = "%lld private patch files changed after apply. Their paths remain hidden. 5013 will snapshot the current state before restoring.";
+"patch.restore_changed_message" = "%lld files changed after the patch was applied:\n%@\n\nYumi Fov will snapshot their current state and roll everything back if restoration fails.";
+"patch.restore_changed_private_message" = "%lld private patch files changed after apply. Their paths remain hidden. Yumi Fov will snapshot the current state before restoring.";
 "patch.restore_changed_action" = "Restore Anyway";
 "patch.reset_confirm_title" = "Reset files to the package?";
-"patch.reset_confirm_message" = "Close the target apps first. Current runtime changes will be replaced with the exact content originally applied from this .5013 package.";
+"patch.reset_confirm_message" = "Close the target apps first. Current runtime changes will be replaced with the exact content originally applied from this .Yumi Fov package.";
 "patch.created_message" = "The patch project was created.";
 "patch.updated_message" = "The patch project was updated without changing its password.";
 "patch.imported_message" = "The package was installed successfully. You can open it from Installed.";
