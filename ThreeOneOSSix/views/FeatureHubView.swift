@@ -246,7 +246,7 @@ struct FeatureHubView: View {
                 }
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("5013")
+                        Text("Yumi Fov")
                             .font(.title.weight(.bold))
                             .foregroundStyle(.primary)
                         Text("v\(appVersion) · \(appBuild)")
