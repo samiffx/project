@@ -1,601 +1,637 @@
 import SwiftUI
-import UIKit
 
-struct ContentView: View {
-    @Environment(\.appLanguage) private var language
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.appTheme) private var theme
-    @EnvironmentObject private var appState: AppState
-    @EnvironmentObject private var themeManager: AppThemeManager
-    @EnvironmentObject private var patchDraftCoordinator: PatchDraftCoordinator
-    @EnvironmentObject private var patchStore: PatchProjectStore
-    @EnvironmentObject private var repositoryStore: PackageRepositoryStore
-    @State private var tabNavigation: AppTabNavigationState
-    @State private var activatedTabs: Set<Int>
-    @State private var showSettings = false
-    @State private var showLogs = false
-    @StateObject private var scanCoordinator = ScanCoordinator()
+struct FluoriteModuleItem: Identifiable {
+    let id = UUID()
+    let title: String
+    let subtitle: String
+    let badge: String
+    let icon: String
+    let isLocked: Bool
+}
 
-    init() {
-#if targetEnvironment(simulator)
-        let arguments = ProcessInfo.processInfo.arguments
-        let initialTab: Int
-        if arguments.contains("--simulate-new-tab")
-            || arguments.contains("--simulate-sources-tab")
-            || arguments.contains("--simulate-installed-tab")
-            || arguments.contains("--simulate-patch-tab")
-            || arguments.contains("--simulate-features-tab") {
-            initialTab = 0
-        } else if arguments.contains("--simulate-files-tab") {
-            initialTab = 4
-        } else if arguments.contains("--simulate-search-tab") {
-            initialTab = 5
-        } else if arguments.contains("--simulate-cleaner-tab") {
-            initialTab = 6
-        } else if arguments.contains("--simulate-wallpaper-tab") {
-            initialTab = 7
-        } else {
-            initialTab = 0
+enum FluoriteCategory: String, CaseIterable, Identifiable {
+    case aim = "Aim"
+    case antenna = "Antenna"
+    case skins = "Skins"
+    case menu = "Menu"
+    case tweak = "Tweak"
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .aim: return "scope"
+        case .antenna: return "antenna.radiowaves.left.and.right"
+        case .skins: return "tshirt"
+        case .menu: return "sparkles"
+        case .tweak: return "slider.horizontal.3"
         }
-        _tabNavigation = State(initialValue: AppTabNavigationState(selectedTab: initialTab))
-        _activatedTabs = State(initialValue: [initialTab])
-        _showSettings = State(
-            initialValue: arguments.contains("--simulate-settings")
-        )
-#else
-        _tabNavigation = State(initialValue: AppTabNavigationState())
-        _activatedTabs = State(initialValue: [AppSection.home.rawValue])
-#endif
     }
+}
 
-    private var isDeviceAccessAllowed: Bool {
-#if targetEnvironment(simulator)
-        if ProcessInfo.processInfo.arguments.contains("--simulate-access") {
-            return true
-        }
-#endif
-        let v = AppInfo.versionTuple
-        let policySupported = ExploitSupportPolicy.isSupported(
-            major: v.major,
-            minor: v.minor,
-            patch: v.patch,
-            build: AppInfo.osBuild
+struct FluoriteGameProfile: Identifiable {
+    let id = UUID()
+    let name: String
+    let statusText: String
+    let totalModules: Int
+    let modules: [FluoriteCategory: [FluoriteModuleItem]]
+}
+
+struct FluoriteCloneView: View {
+    @State private var licenseKey = ""
+    @State private var isAuthenticating = false
+    @State private var isAuthenticated = false
+    @State private var selectedGame: FluoriteGameProfile?
+    @State private var selectedTab: FluoriteCategory = .aim
+    @State private var activeStates: [String: Bool] = [:]
+    @State private var toastMessage: String?
+    @State private var toastWorkItem: DispatchWorkItem?
+    @State private var mainNavTab = 0 // 0: Games, 1: Logs, 2: Settings
+    @State private var logs: [String] = ["Session initialized", "Device support verified"]
+
+    private let games: [FluoriteGameProfile] = [
+        FluoriteGameProfile(
+            name: "Free Fire",
+            statusText: "Unsafe · 27 Modules",
+            totalModules: 27,
+            modules: [
+                .aim: [
+                    .init(title: "Aim Head", subtitle: "Tap to inject Module", badge: "SAFE", icon: "scope", isLocked: false),
+                    .init(title: "Aim Neck", subtitle: "Tap to inject Module", badge: "SAFE", icon: "target", isLocked: false),
+                    .init(title: "Aim Drag", subtitle: "Tap to inject Module", badge: "SAFE", icon: "arrow.up.right.circle", isLocked: false),
+                    .init(title: "Aim Body", subtitle: "Tap to inject Module", badge: "SAFE", icon: "viewfinder", isLocked: false),
+                    .init(title: "Aim Hs Brazil", subtitle: "Tap to inject Module", badge: "SAFE", icon: "diamond", isLocked: false),
+                    .init(title: "Aim ps Brazil", subtitle: "Tap to inject Module", badge: "SAFE", icon: "dot.scope", isLocked: false),
+                    .init(title: "Aim lock", subtitle: "Tap to inject Module", badge: "SAFE", icon: "lock.circle", isLocked: false),
+                    .init(title: "Aim VX Brazil", subtitle: "Tap to inject Module", badge: "SAFE", icon: "waveform", isLocked: false)
+                ],
+                .antenna: [
+                    .init(title: "Aim Head Antenna", subtitle: "Tap to inject Module", badge: "SAFE", icon: "antenna.radiowaves.left.and.right", isLocked: false),
+                    .init(title: "Aim Neck Antenna", subtitle: "Tap to inject Module", badge: "SAFE", icon: "dot.radiowaves.left.and.right", isLocked: false),
+                    .init(title: "Aim Drag Antenna", subtitle: "Tap to inject Module", badge: "SAFE", icon: "wave.3.right", isLocked: false),
+                    .init(title: "Aim Body Antenna", subtitle: "Tap to inject Module", badge: "SAFE", icon: "circle.dotted", isLocked: false),
+                    .init(title: "Aim body V1 antenna", subtitle: "Tap to inject Module", badge: "SAFE", icon: "scope", isLocked: false),
+                    .init(title: "Aim HS antenna", subtitle: "Tap to inject Module", badge: "SAFE", icon: "antenna.radiowaves.left.and.right", isLocked: false),
+                    .init(title: "Aim X Brazil antenna", subtitle: "Tap to inject Module", badge: "SAFE", icon: "sparkles", isLocked: false),
+                    .init(title: "Aim V1 antenna", subtitle: "Tap to inject Module", badge: "SAFE", icon: "bolt.horizontal", isLocked: false)
+                ],
+                .skins: [
+                    .init(title: "Skin 1", subtitle: "Use Awakened Alok", badge: "SAFE", icon: "tshirt", isLocked: false),
+                    .init(title: "Skin 2", subtitle: "Use Awakened Alok", badge: "SAFE", icon: "jacket", isLocked: false),
+                    .init(title: "Skin 3", subtitle: "Use Awakened Alok", badge: "SAFE", icon: "person.crop.rectangle", isLocked: false),
+                    .init(title: "Skin 4", subtitle: "Use Awakened Alok", badge: "SAFE", icon: "tshirt.fill", isLocked: false),
+                    .init(title: "Skin 5", subtitle: "Use Awakened Alok", badge: "SAFE", icon: "sparkles", isLocked: false),
+                    .init(title: "Mickey", subtitle: "Use Awakened Alok", badge: "SAFE", icon: "seal", isLocked: false),
+                    .init(title: "Golden s1", subtitle: "Use Awakened Alok", badge: "SAFE", icon: "crown", isLocked: false)
+                ],
+                .menu: [
+                    .init(title: "Menu", subtitle: "Require Patch from Panel", badge: "PATCH", icon: "crown", isLocked: false)
+                ],
+                .tweak: [
+                    .init(title: "Local Config", subtitle: "Locked", badge: "LOCKED", icon: "lock.fill", isLocked: true)
+                ]
+            ]
+        ),
+        FluoriteGameProfile(
+            name: "Free Fire Max",
+            statusText: "Unsafe · 3 Modules",
+            totalModules: 3,
+            modules: [
+                .skins: [
+                    .init(title: "Skin 3", subtitle: "Use Awakened Alok", badge: "SAFE", icon: "tshirt", isLocked: false)
+                ]
+            ]
         )
-        return (appState.isSupported && policySupported) || AirLiftService.usesAirLiftHomeMode
-    }
+    ]
 
     var body: some View {
-        Group {
-            if isDeviceAccessAllowed {
-                GeometryReader { geometry in
-                    Group {
-                        if usesSidebar(in: geometry.size) {
-                            regularLayout(sidebarWidth: sidebarWidth(in: geometry.size))
-                        } else {
-                            compactLayout
+        ZStack(alignment: .top) {
+            FluoriteBackgroundView()
+                .ignoresSafeArea()
+
+            if !isAuthenticated {
+                authScreen
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+            } else if let game = selectedGame {
+                modulePanelScreen(game: game)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            } else {
+                gamePickerScreen
+                    .transition(.opacity)
+            }
+
+            if let toastMessage {
+                toastPill(text: toastMessage)
+                    .padding(.top, 10)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .zIndex(20)
+            }
+        }
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: isAuthenticated)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: selectedGame?.id)
+        .animation(.easeInOut(duration: 0.22), value: toastMessage)
+    }
+
+    private var authScreen: some View {
+        VStack(spacing: 18) {
+            Spacer()
+
+            brandLogoCard(size: 84)
+
+            VStack(spacing: 6) {
+                Text("Fluorite")
+                    .font(.system(size: 34, weight: .bold))
+                    .foregroundStyle(Color(red: 0.14, green: 0.10, blue: 0.22))
+
+                Text("Enter your license key to activate\nthis device.")
+                    .font(.subheadline)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 6) {
+                    Text("iPhone · iOS 18.5")
+                        .foregroundStyle(Color(red: 0.56, green: 0.28, blue: 0.85))
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text("Device Support")
+                        .foregroundStyle(.secondary)
+                }
+                .font(.caption.weight(.medium))
+                .padding(.top, 2)
+            }
+
+            VStack(alignment: .leading, spacing: 12) {
+                Text("LICENSE KEY")
+                    .font(.caption.weight(.semibold))
+                    .tracking(1.1)
+                    .foregroundStyle(.secondary)
+
+                HStack {
+                    TextField("FLUORITE-XXXXXX-XXXXXX", text: $licenseKey)
+                        .font(.system(.callout, design: .monospaced))
+                        .textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled()
+
+                    Button("Paste") {
+                        if let copied = UIPasteboard.general.string, !copied.isEmpty {
+                            licenseKey = copied.trimmingCharacters(in: .whitespacesAndNewlines)
+                            showToast("Key Pasted")
                         }
                     }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color(red: 0.45, green: 0.23, blue: 0.68))
                 }
-            } else {
-                UnsupportedDeviceGateView(onOpenLogs: openLogs)
-            }
-        }
-        .background { LiquidGlassBackdrop() }
-        .tint(theme.accent)
-        .onChange(of: patchDraftCoordinator.request?.id) { requestID in
-            if requestID != nil && isDeviceAccessAllowed { focusSharedDocument() }
-        }
-        .onChange(of: patchDraftCoordinator.importRequest?.id) { requestID in
-            if requestID != nil && isDeviceAccessAllowed { focusSharedDocument() }
-        }
-        .onChange(of: patchDraftCoordinator.sharedNavigationID) { _ in
-            if isDeviceAccessAllowed { focusSharedDocument() }
-        }
-        .onChange(of: patchDraftCoordinator.sharedReceiptID) { _ in
-            showSettings = false
-            showLogs = false
-            scanCoordinator.hide()
-        }
-        .onChange(of: tabNavigation.selectedTab) { newValue in
-            activatedTabs.insert(newValue)
-        }
-        .onAppear {
-            guard isDeviceAccessAllowed else { return }
-            tabNavigation.reconcileSelection(with: featureVisibility)
-            activatedTabs.insert(selectedVisibleSection.rawValue)
-            if patchDraftCoordinator.sharedDestination != nil { focusSharedDocument() }
-#if !targetEnvironment(simulator)
-            if SandboxAccess.needsWorseQuery, SandboxAccess.appGroup == nil {
-                AppNoticeCenter.shared.show(
-                    kind: .warning,
-                    title: language.text("appgroup.title"),
-                    message: language.text("appgroup.message"),
-                    duration: 7.5
-                )
-            }
-#endif
-        }
-        .environmentObject(scanCoordinator)
-        .sheet(isPresented: $showSettings) {
-            SettingsView()
-                .environmentObject(themeManager)
-                .environment(\.appTheme, themeManager.palette)
-        }
-        .sheet(isPresented: $showLogs) {
-            LogView()
-                .environment(\.appTheme, themeManager.palette)
-        }
-        .sheet(isPresented: $scanCoordinator.isPresented) {
-            ScanProgressSheet()
-                .environmentObject(scanCoordinator)
-                .environment(\.appLanguage, language)
-                .environment(\.appTheme, themeManager.palette)
-        }
-        .patchStorePresentation(patchStore)
-        .repositoryStorePresentation(repositoryStore, patchStore: patchStore)
-    }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 13)
+                .background(Color(red: 0.96, green: 0.95, blue: 0.99))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-    @ViewBuilder
-    private var compactLayout: some View {
-        if #available(iOS 26.0, *) {
-            compactTabs
-                .tabBarMinimizeBehavior(reduceMotion ? .never : .onScrollDown)
-        } else {
-            compactTabs
-        }
-    }
+                Button {
+                    authenticateAction()
+                } label: {
+                    ZStack {
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.44, green: 0.24, blue: 0.63),
+                                Color(red: 0.58, green: 0.36, blue: 0.74)
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .opacity(isAuthenticating ? 0.55 : 1.0)
 
-    private var compactTabs: some View {
-        TabView(selection: Binding(
-            get: { selectedVisibleSection.rawValue },
-            set: { value in
-                guard let section = AppSection(rawValue: value) else { return }
-                selectSection(section)
-            }
-        )) {
-            ForEach(featureVisibility.visibleSections) { section in
-                Group {
-                    if activatedTabs.contains(section.rawValue) {
-                        sectionContent(section)
-                    } else {
-                        Color.clear
+                        Text(isAuthenticating ? "AUTHENTICATING..." : "Authenticate")
+                            .font(.headline)
+                            .foregroundStyle(.white)
                     }
+                    .frame(height: 52)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if section == selectedVisibleSection { scanBannerOverlay }
-                }
-                .tabItem {
-                    CompactTabLabel(
-                        title: language.text(section.titleKey),
-                        systemImage: section.systemImage
-                    )
-                }
-                .tag(section.rawValue)
+                .disabled(isAuthenticating)
             }
+            .padding(18)
+            .background(.ultraThinMaterial)
+            .background(Color.white.opacity(0.72))
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .shadow(color: Color.purple.opacity(0.08), radius: 18, y: 8)
+            .padding(.horizontal, 22)
+
+            Spacer()
+            Spacer()
         }
     }
 
-    // Keep each visited section alive on iPad as well as iPhone. Recreating
-    // the detail on every sidebar tap restarted scans while old workers were
-    // still running and discarded the user's navigation state.
-    private var sectionStack: some View {
-        ZStack {
-            ForEach(featureVisibility.visibleSections) { section in
-                if activatedTabs.contains(section.rawValue) {
-                    let isSelected = section == selectedVisibleSection
-                    sectionContent(section)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .opacity(isSelected ? 1 : 0)
-                        .allowsHitTesting(isSelected)
-                        .accessibilityHidden(!isSelected)
-                        .zIndex(isSelected ? 1 : 0)
-                }
-            }
-        }
-    }
+    private var gamePickerScreen: some View {
+        ZStack(alignment: .bottom) {
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(mainNavTab == 0 ? "Pick Your Game" : (mainNavTab == 1 ? "Logs" : "Settings"))
+                        .font(.system(size: 32, weight: .bold))
+                        .foregroundStyle(Color(red: 0.13, green: 0.09, blue: 0.20))
 
-    @ViewBuilder
-    private func regularLayout(sidebarWidth: CGFloat) -> some View {
-        if #available(iOS 16.0, *) {
-            NavigationSplitView {
-                sidebarList
-                    .navigationTitle("5013")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .navigationSplitViewColumnWidth(min: 240, ideal: sidebarWidth, max: 340)
-            } detail: {
-                sectionDetail
-            }
-            .navigationSplitViewStyle(.balanced)
-        } else {
-            HStack(spacing: 0) {
-                sidebarList
-                    .frame(width: sidebarWidth)
-
-                Divider()
-
-                sectionDetail
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-    }
-
-    private var sectionDetail: some View {
-        sectionStack
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                scanBannerOverlay
-            }
-    }
-
-    private func usesSidebar(in size: CGSize) -> Bool {
-        // A regular size class alone also occurs on some landscape phones.
-        // Keep the detail usable in Stage Manager and iPad split-screen windows.
-        horizontalSizeClass == .regular
-            && UIDevice.current.userInterfaceIdiom == .pad
-            && size.width >= 760
-    }
-
-    private func sidebarWidth(in size: CGSize) -> CGFloat {
-        let preferredWidth: CGFloat = dynamicTypeSize.isAccessibilitySize ? 320 : 280
-        return min(preferredWidth, max(240, size.width * 0.32))
-    }
-
-    private var sidebarHeader: some View {
-        HStack(alignment: .center, spacing: 12) {
-            AppLogo(size: 48)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 5) {
-                Text("5013")
-                    .font(.title2.weight(.bold))
-                    .foregroundStyle(.primary)
-                Text(language.text("home.hero.suite"))
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 12)
-        .accessibilityElement(children: .combine)
-    }
-
-    private func sidebarRow(_ section: AppSection) -> some View {
-        let isSelected = section == selectedVisibleSection
-        return Button {
-            selectSection(section)
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: section.systemImage)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(isSelected ? theme.accent : Color.secondary)
-                    .frame(minWidth: 28)
-                    .accessibilityHidden(true)
-
-                Text(language.text(section.titleKey))
-                    .font(.body.weight(isSelected ? .semibold : .regular))
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Spacer(minLength: 4)
-
-                if isSelected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(theme.accent)
-                        .accessibilityHidden(true)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(isSelected ? theme.accentSoft : Color.clear)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(
-                        isSelected ? theme.accent.opacity(0.35) : Color.clear,
-                        lineWidth: 0.85
-                    )
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    @ViewBuilder
-    private var scanBannerOverlay: some View {
-        if scanCoordinator.isRunning && !scanCoordinator.isPresented {
-            ScanRunningBanner()
-                .environmentObject(scanCoordinator)
-                .environment(\.appLanguage, language)
-        }
-    }
-
-    private var sidebarList: some View {
-        GeometryReader { geometry in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    sidebarHeader
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(language.text("home.quick_jump"))
-                            .font(.caption.weight(.semibold))
+                    if mainNavTab == 0 {
+                        Text("Select the target application to begin your session.")
+                            .font(.subheadline)
                             .foregroundStyle(.secondary)
-                            .padding(.horizontal, 14)
-                            .accessibilityAddTraits(.isHeader)
 
-                        VStack(spacing: 4) {
-                            ForEach(featureVisibility.visibleSections) { section in
-                                sidebarRow(section)
+                        HStack(spacing: 10) {
+                            Image(systemName: "megaphone")
+                                .foregroundStyle(Color(red: 0.52, green: 0.28, blue: 0.74))
+                            Text("Fluorite External Is Best")
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                        }
+                        .padding(14)
+                        .background(Color.white.opacity(0.62))
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                        ForEach(games) { game in
+                            Button {
+                                selectedGame = game
+                                selectedTab = game.modules.keys.contains(.aim) ? .aim : .skins
+                                appendLog("Opened \(game.name)")
+                            } label: {
+                                HStack(spacing: 14) {
+                                    brandLogoCard(size: 56)
+
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(game.name)
+                                            .font(.title3.weight(.bold))
+                                            .foregroundStyle(Color(red: 0.14, green: 0.10, blue: 0.22))
+                                        Text(game.statusText)
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(Color(red: 0.85, green: 0.25, blue: 0.35))
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(16)
+                                .background(Color.white.opacity(0.84))
+                                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                                .shadow(color: Color.black.opacity(0.04), radius: 10, y: 4)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    } else if mainNavTab == 1 {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(logs.indices, id: \.self) { idx in
+                                Text(logs[idx])
+                                    .font(.system(.footnote, design: .monospaced))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(12)
+                                    .background(Color.white.opacity(0.75))
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
                             }
                         }
-                    }
-
-                    Spacer(minLength: 12)
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Divider()
-                            .padding(.bottom, 6)
-
-                        sidebarUtility(
-                            title: language.text("settings.title"),
-                            systemImage: "gearshape",
-                            action: openSettings
-                        )
-                        sidebarUtility(
-                            title: language.text("home.card.logs"),
-                            systemImage: "apple.terminal",
-                            action: openLogs
-                        )
-                        Text(language.text("common.version", AppInfo.appVersion))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 14)
-                            .padding(.top, 8)
+                    } else {
+                        VStack(spacing: 12) {
+                            Button("Lock / Sign Out Key") {
+                                isAuthenticated = false
+                                selectedGame = nil
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding()
+                            .background(Color.white.opacity(0.82))
+                            .clipShape(RoundedRectangle(cornerRadius: 16))
+                        }
                     }
                 }
-                .padding(16)
-                .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .topLeading)
+                .padding(.horizontal, 18)
+                .padding(.top, 20)
+                .padding(.bottom, 110)
             }
+
+            floatingMainTabBar
+                .padding(.bottom, 18)
         }
-        .background { LiquidGlassBackdrop() }
     }
 
-    private func sidebarUtility(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: systemImage)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .frame(minWidth: 28)
-                    .accessibilityHidden(true)
-                Text(title)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
+    private func modulePanelScreen(game: FluoriteGameProfile) -> some View {
+        ZStack(alignment: .bottom) {
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        Button {
+                            selectedGame = nil
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.headline.weight(.semibold))
+                                .frame(width: 40, height: 40)
+                                .background(Color.white.opacity(0.78))
+                                .clipShape(Circle())
+                        }
+
+                        HStack(spacing: 8) {
+                            brandLogoCard(size: 32)
+                            Text(game.name)
+                                .font(.headline.weight(.bold))
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.white.opacity(0.82))
+                        .clipShape(Capsule())
+
+                        Spacer()
+
+                        Button {
+                            activeStates.removeAll()
+                            showToast("All Modules Reset")
+                            appendLog("Reset all modules for \(game.name)")
+                        } label: {
+                            Image(systemName: "arrow.counterclockwise")
+                                .font(.headline.weight(.semibold))
+                                .foregroundStyle(Color(red: 0.72, green: 0.16, blue: 0.25))
+                                .frame(width: 40, height: 40)
+                                .background(Color.white.opacity(0.78))
+                                .clipShape(Circle())
+                        }
+                    }
+                    .foregroundStyle(Color(red: 0.14, green: 0.10, blue: 0.22))
+
+                    // Hero profile banner
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("\(selectedTab.rawValue) Modules")
+                            .font(.title.weight(.bold))
+                            .foregroundStyle(.white)
+
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(Color.green)
+                                .frame(width: 7, height: 7)
+                            Text("FLUORITE")
+                                .font(.caption2.weight(.bold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.white.opacity(0.18))
+                                .clipShape(Capsule())
+
+                            Text("\(activeCount(for: game)) / \(game.totalModules) ACTIVE")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(Color.white.opacity(0.85))
+                        }
+                        .foregroundStyle(.white)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(18)
+                    .background(
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.18, green: 0.08, blue: 0.30),
+                                Color(red: 0.43, green: 0.18, blue: 0.62)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+
+                    let items = game.modules[selectedTab] ?? []
+                    ForEach(items) { item in
+                        moduleCardRow(gameName: game.name, item: item)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 110)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-            .contentShape(Rectangle())
+
+            categoryTabBar
+                .padding(.horizontal, 12)
+                .padding(.bottom, 14)
+        }
+    }
+
+    private func moduleCardRow(gameName: String, item: FluoriteModuleItem) -> some View {
+        let key = "\(gameName).\(selectedTab.rawValue).\(item.title)"
+        let isOn = activeStates[key] ?? false
+
+        return HStack(spacing: 12) {
+            Image(systemName: item.icon)
+                .font(.title3)
+                .foregroundStyle(Color(red: 0.48, green: 0.25, blue: 0.70))
+                .frame(width: 46, height: 46)
+                .background(Color(red: 0.94, green: 0.92, blue: 0.99))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.title)
+                    .font(.headline)
+                    .foregroundStyle(Color(red: 0.14, green: 0.10, blue: 0.22))
+
+                HStack(spacing: 6) {
+                    Text(item.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(item.badge)
+                        .font(.system(size: 10, weight: .bold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(item.isLocked ? Color.gray.opacity(0.2) : Color.green.opacity(0.16))
+                        .foregroundStyle(item.isLocked ? .secondary : Color.green.opacity(0.85))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+            }
+
+            Spacer()
+
+            Toggle("", isOn: Binding(
+                get: { isOn },
+                set: { newValue in
+                    guard !item.isLocked else {
+                        showToast("\(item.title) Locked")
+                        return
+                    }
+                    activeStates[key] = newValue
+                    let msg = newValue ? "\(item.title) Done" : "\(item.title) Restored"
+                    showToast(msg)
+                    appendLog(msg)
+                }
+            ))
+            .labelsHidden()
+            .tint(Color(red: 0.48, green: 0.24, blue: 0.72))
+            .disabled(item.isLocked)
+        }
+        .padding(14)
+        .background(Color.white.opacity(0.88))
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .shadow(color: Color.black.opacity(0.03), radius: 8, y: 3)
+    }
+
+    private var floatingMainTabBar: some View {
+        HStack(spacing: 28) {
+            tabButton(title: "Games", icon: "gamecontroller.fill", active: mainNavTab == 0) { mainNavTab = 0 }
+            tabButton(title: "Logs", icon: "doc.text.fill", active: mainNavTab == 1) { mainNavTab = 1 }
+            tabButton(title: "Settings", icon: "slider.horizontal.3", active: mainNavTab == 2) { mainNavTab = 2 }
+        }
+        .padding(.horizontal, 28)
+        .padding(.vertical, 12)
+        .background(.ultraThinMaterial)
+        .background(Color.white.opacity(0.85))
+        .clipShape(Capsule())
+        .shadow(color: Color.purple.opacity(0.12), radius: 16, y: 6)
+    }
+
+    private var categoryTabBar: some View {
+        HStack(spacing: 4) {
+            ForEach(FluoriteCategory.allCases) { cat in
+                let active = selectedTab == cat
+                Button {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                        selectedTab = cat
+                    }
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: cat.icon)
+                            .font(.callout.weight(.semibold))
+                        Text(cat.rawValue)
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .foregroundStyle(active ? Color(red: 0.45, green: 0.20, blue: 0.68) : .secondary)
+                    .background(active ? Color(red: 0.92, green: 0.88, blue: 0.99) : Color.clear)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(6)
+        .background(.ultraThinMaterial)
+        .background(Color.white.opacity(0.9))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .shadow(color: Color.purple.opacity(0.12), radius: 16, y: 6)
+    }
+
+    private func tabButton(title: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.callout)
+                Text(title)
+                    .font(.caption2.weight(.semibold))
+            }
+            .foregroundStyle(active ? Color(red: 0.46, green: 0.22, blue: 0.68) : .secondary)
         }
         .buttonStyle(.plain)
     }
 
-    private func selectSection(_ section: AppSection) {
-        activatedTabs.insert(section.rawValue)
-        tabNavigation.select(section.rawValue)
-    }
+    private func brandLogoCard(size: CGFloat) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+                .fill(Color.white.opacity(0.92))
+                .shadow(color: Color.purple.opacity(0.10), radius: 10, y: 4)
 
-    private func focusSharedDocument() {
-        // Installed is a feature-hub destination, not a visible tab. Keep the
-        // navigation request independent of the short-lived import work item.
-        showSettings = false
-        showLogs = false
-        scanCoordinator.hide()
-        selectSection(.home)
-    }
-
-    @ViewBuilder
-    private func sectionContent(_ section: AppSection) -> some View {
-        if AirLiftService.usesAirLiftHomeMode && ![AppSection.home, .new, .sources, .search].contains(section) {
-            AirLiftView()
-        } else {
-        switch section {
-        case .home:
-            FeatureHubView(
-                onOpenSettings: openSettings,
-                onOpenLogs: openLogs
-            )
-        case .new:
-            RepositoryNewView(
-                onOpenSettings: openSettings,
-                onOpenLogs: openLogs
-            )
-        case .sources:
-            RepositorySourcesView(
-                onOpenSettings: openSettings,
-                onOpenLogs: openLogs
-            )
-        case .installed:
-            PatchProjectsView(
-                onOpenSettings: openSettings,
-                onOpenLogs: openLogs
-            )
-        case .files:
-            AppDataBrowserView(
-                tabSession: filesTabSession,
-                onOpenSettings: openSettings,
-                onOpenLogs: openLogs
-            )
-        case .search:
-            RepositorySearchView(
-                onOpenSettings: openSettings,
-                onOpenLogs: openLogs
-            )
-        case .cleaner:
-            CleanerView(onOpenSettings: openSettings)
-        case .backup:
-            BackupTabView()
-        case .wallpapers:
-            WallpaperLabView(
-                onOpenSettings: openSettings,
-                onOpenLogs: openLogs
-            )
+            if UIImage(named: "FluoriteLogo") != nil {
+                Image("FluoriteLogo")
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size * 0.78, height: size * 0.78)
+                    .clipShape(RoundedRectangle(cornerRadius: size * 0.2, style: .continuous))
+            } else {
+                Image(systemName: "sparkles.rectangle.stack.fill")
+                    .font(.system(size: size * 0.42))
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: [Color.purple, Color.indigo],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+            }
         }
+        .frame(width: size, height: size)
+    }
+
+    private func toastPill(text: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+            Text(text)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.white)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color(red: 0.11, green: 0.12, blue: 0.16))
+        .clipShape(Capsule())
+        .shadow(color: Color.black.opacity(0.2), radius: 12, y: 6)
+    }
+
+    private func activeCount(for game: FluoriteGameProfile) -> Int {
+        let prefix = "\(game.name)."
+        return activeStates.filter { $0.key.hasPrefix(prefix) && $0.value }.count
+    }
+
+    private func authenticateAction() {
+        isAuthenticating = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+            isAuthenticating = false
+            isAuthenticated = true
+            appendLog("Authenticated key: \(licenseKey.isEmpty ? "DEMO" : licenseKey)")
         }
     }
 
-    private var filesTabSession: Binding<FilesTabSession> {
-        Binding(
-            get: { tabNavigation.filesTabs },
-            set: { tabNavigation.setFilesTabs($0) }
-        )
+    private func showToast(_ text: String) {
+        toastWorkItem?.cancel()
+        toastMessage = text
+        let item = DispatchWorkItem {
+            toastMessage = nil
+        }
+        toastWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: item)
     }
 
-    private var featureVisibility: FeatureVisibility {
-        FeatureVisibility(
-            selectedSections: [.home, .files, .search, .cleaner, .wallpapers],
-            wallpapersSupported: WallpaperFeatureSupportPolicy.isSupported(
-                major: AppInfo.versionTuple.major
-            ),
-            developerModeEnabled: true
-        )
-    }
-
-    private var selectedVisibleSection: AppSection {
-        let selected = AppSection(rawValue: tabNavigation.selectedTab)
-        return selected.flatMap {
-            featureVisibility.isVisible($0) ? $0 : nil
-        } ?? .home
-    }
-
-    private func openSettings() {
-        showSettings = true
-    }
-
-    private func openLogs() {
-        showLogs = true
+    private func appendLog(_ line: String) {
+        logs.insert(line, at: 0)
     }
 }
 
-private struct CompactTabLabel: View {
-    let title: String
-    let systemImage: String
-
-    @ViewBuilder
+struct FluoriteBackgroundView: View {
     var body: some View {
-        if let image = UIImage(
-            systemName: systemImage,
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
-        )?.withRenderingMode(.alwaysTemplate) {
-            Image(uiImage: image)
-        } else {
-            Image(systemName: systemImage)
-                .font(.system(size: 17, weight: .medium))
-        }
-        Text(title)
-    }
-}
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            ZStack {
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.96, green: 0.94, blue: 1.0),
+                        Color(red: 0.91, green: 0.87, blue: 0.99),
+                        Color(red: 0.95, green: 0.93, blue: 1.0)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
 
-private struct UnsupportedDeviceGateView: View {
-    @Environment(\.appLanguage) private var language
-    @Environment(\.appTheme) private var theme
-    let onOpenLogs: () -> Void
-
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                VStack(spacing: 14) {
-                    ZStack {
-                        Circle()
-                            .fill(theme.telemetryRed.opacity(0.14))
-                            .frame(width: 78, height: 78)
-                        Circle()
-                            .strokeBorder(theme.telemetryRed.opacity(0.32), lineWidth: 1)
-                            .frame(width: 78, height: 78)
-                        Image(systemName: "xmark.shield.fill")
-                            .font(.system(size: 34, weight: .semibold))
-                            .foregroundStyle(theme.telemetryRed)
+                Canvas { context, size in
+                    for i in 0..<14 {
+                        let fi = Double(i)
+                        let x = ((sin(t * 0.25 + fi * 1.3) * 0.5 + 0.5) * size.width)
+                        let y = ((cos(t * 0.19 + fi * 0.9) * 0.5 + 0.5) * size.height)
+                        let radius = CGFloat(26 + (i % 4) * 16)
+                        let rect = CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)
+                        context.fill(
+                            Path(ellipseIn: rect),
+                            with: .color(Color.purple.opacity(0.055))
+                        )
                     }
 
-                    Text(language.text("dashboard.unsupported_device"))
-                        .font(.title2.weight(.bold))
-                        .multilineTextAlignment(.center)
-
-                    Text("\(AppInfo.displayMachineName) · iOS \(AppInfo.osVersion) (\(AppInfo.osBuild))")
-                        .font(.caption.monospaced().weight(.semibold))
-                        .foregroundStyle(theme.telemetryRed)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(theme.telemetryRed.opacity(0.12), in: Capsule())
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(theme.telemetryRed.opacity(0.28), lineWidth: 0.75)
+                    for i in 0..<18 {
+                        let fi = Double(i)
+                        let x = ((cos(t * 0.32 + fi * 1.7) * 0.5 + 0.5) * size.width)
+                        let y = ((sin(t * 0.27 + fi * 2.1) * 0.5 + 0.5) * size.height)
+                        let side = CGFloat(8 + (i % 3) * 4)
+                        let angle = Angle.radians(t * 0.4 + fi)
+                        var transform = CGAffineTransform.identity
+                        transform = transform.translatedBy(x: x, y: y)
+                        transform = transform.rotated(by: angle.radians)
+                        let square = Path(CGRect(x: -side / 2, y: -side / 2, width: side, height: side))
+                            .applying(transform)
+                        context.fill(
+                            square,
+                            with: .color(Color(red: 0.54, green: 0.30, blue: 0.80).opacity(0.14))
                         )
-
-                    Text(language.text("dashboard.unsupported_footer", AppInfo.osVersion, AppInfo.osBuild))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-                .padding(22)
-                .frame(maxWidth: .infinity)
-                .glassSurface(cornerRadius: 26, tint: theme.telemetryRed)
-
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(language.text("onboarding.versions_title"))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    supportedRangeRow("iOS 15", ExploitSupportPolicy.verifiedIOS15Range)
-                    supportedRangeRow("iOS 16", ExploitSupportPolicy.verifiedIOS16Range)
-                    supportedRangeRow("iOS 17", ExploitSupportPolicy.verifiedIOS17Range)
-                    supportedRangeRow("iOS 18", ExploitSupportPolicy.verifiedIOS18Range)
-                    supportedRangeRow(
-                        "iOS 26",
-                        "\(ExploitSupportPolicy.verifiedIOS26BadQueryRange) · \(ExploitSupportPolicy.verifiedIOS26WorseQueryRange) · \(ExploitSupportPolicy.verifiedIOS26AirLiftFallbackRange)"
-                    )
-                    supportedRangeRow("iOS 27", ExploitSupportPolicy.verifiedIOS27Range)
-                    supportedRangeRow("iOS 27.3", ExploitSupportPolicy.verifiedIOS27BuildGatedRange)
-                }
-                .padding(18)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .titaniumCard(cornerRadius: 22)
-
-                Button(action: onOpenLogs) {
-                    Label(language.text("tab.logs"), systemImage: "doc.text.magnifyingglass")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                }
-                .buttonStyle(.bordered)
-                .tint(theme.accent)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 32)
-            .frame(maxWidth: 560)
-            .frame(maxWidth: .infinity)
-        }
-    }
-
-    private func supportedRangeRow(_ title: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(theme.accent)
-                .frame(width: 58, alignment: .leading)
-            Text(value)
-                .font(.caption.monospaced())
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
         }
     }
 }
