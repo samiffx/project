@@ -69,7 +69,7 @@ struct OnboardingView: View {
             .padding(.horizontal, 20)
 
             HStack(spacing: 8) {
-                Text("Yumi Fov")
+                Text("5013")
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .foregroundStyle(theme.accent)
                 Text("·")
