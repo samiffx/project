@@ -22,7 +22,7 @@ final class AirLiftService: ObservableObject {
     static let shared = AirLiftService()
     static let defaultTargetHost = "10.7.0.1"
     private static let targetHostDefaultsKey = "airlift.target_host"
-    nonisolated private static let lockdowndPort: UInt16 = 62078
+    private static let lockdowndPort: UInt16 = 62078
 
     @Published private(set) var isBusy = false
     @Published private(set) var hasPairing = false
@@ -214,7 +214,7 @@ final class AirLiftService: ObservableObject {
                 catch { copyError = error }
             }
             if let accessError { throw accessError }
-            if let err = copyError { throw err }
+            if let copyError { throw copyError }
             host.withCString { OS5013AirLiftSetHost($0) }
             var error: UnsafeMutablePointer<CChar>?
             defer { OS5013AirLiftFree(error) }
@@ -238,6 +238,7 @@ final class AirLiftService: ObservableObject {
                   size >= 0, Int64(size) <= AirLiftPolicy.maximumPayloadBytes - total else {
                 throw AirLiftError.sourceInvalid
             }
+            // A changing provider file cannot make this allocate without bound.
             let remaining = Int(AirLiftPolicy.maximumPayloadBytes - total)
             let data: Data
             do { data = try AirLiftPolicy.readBounded(at: file, maximumBytes: remaining) }
@@ -260,6 +261,8 @@ final class AirLiftService: ObservableObject {
         }
         guard FileManager.default.fileExists(atPath: pairingURL.path) else { throw AirLiftError.pairingMissing }
         _ = try AirLiftPolicy.readPairing(at: pairingURL)
+        // Force-reference the token callback: Rust resolves it with dlsym and
+        // dead stripping would otherwise break the native sync session.
         _ = ALGetGrappaToken
     }
 
@@ -288,12 +291,9 @@ final class AirLiftService: ObservableObject {
         while let ptr = current {
             defer { current = ptr.pointee.ifa_next }
             let flags = Int32(ptr.pointee.ifa_flags)
-            guard (flags & IFF_UP) != 0,
-                  (flags & IFF_RUNNING) != 0,
+            guard (flags & IFF_UP) != 0, (flags & IFF_RUNNING) != 0,
                   let namePtr = ptr.pointee.ifa_name,
-                  let addr = ptr.pointee.ifa_addr else {
-                continue
-            }
+                  let addr = ptr.pointee.ifa_addr else { continue }
             let name = String(cString: namePtr)
             guard name.hasPrefix("utun") else { continue }
             let family = Int32(addr.pointee.sa_family)
@@ -378,6 +378,8 @@ final class AirLiftService: ObservableObject {
     }
 
     private nonisolated static func transportError(_ pointer: UnsafeMutablePointer<CChar>?, fallback: AirLiftError) -> Error {
+        // Surface the native reason in the UI; never write pairing records,
+        // native JSON diagnostics or low-level Rust logs into app history.
         guard let pointer else { return fallback }
         let message = String(cString: pointer).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty else { return fallback }
@@ -393,7 +395,7 @@ final class AirLiftService: ObservableObject {
             let outcome = Result { try work() }
             let hasPairing = FileManager.default.fileExists(atPath: Self.pairingURL.path)
             let detectedFormat = hasPairing ? Self.detectPairingFormat() : nil
-            Task { @MainActor in
+            DispatchQueue.main.async {
                 self.isBusy = false
                 self.hasPairing = hasPairing
                 self.pairingFormat = detectedFormat
