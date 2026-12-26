@@ -49,6 +49,12 @@ struct ContentView: View {
     @State private var mainNavTab = 0
     @State private var logs: [String] = ["Session initialized", "Device support verified"]
 
+    private let inkDark = Color(red: 0.11, green: 0.09, blue: 0.18)
+    private let inkMuted = Color(red: 0.36, green: 0.34, blue: 0.45)
+    private let brandPurple = Color(red: 0.46, green: 0.22, blue: 0.68)
+    private let cardSurface = Color.white.opacity(0.95)
+    private let borderTint = Color(red: 0.52, green: 0.36, blue: 0.72).opacity(0.22)
+
     private let games: [FluoriteGameProfile] = [
         FluoriteGameProfile(
             name: "Free Fire",
@@ -136,27 +142,27 @@ struct ContentView: View {
         VStack(spacing: 18) {
             Spacer()
 
-            brandLogoCard(size: 84)
+            brandLogoCard(size: 88)
 
             VStack(spacing: 6) {
-                Text("Fluorite")
+                Text("Yumi Fov")
                     .font(.system(size: 34, weight: .bold))
-                    .foregroundStyle(Color(red: 0.14, green: 0.10, blue: 0.22))
+                    .foregroundStyle(inkDark)
 
                 Text("Enter your license key to activate\nthis device.")
                     .font(.subheadline)
                     .multilineTextAlignment(.center)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(inkMuted)
 
                 HStack(spacing: 6) {
                     Text("iPhone · iOS 18.5")
-                        .foregroundStyle(Color(red: 0.56, green: 0.28, blue: 0.85))
+                        .foregroundStyle(brandPurple)
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(.green)
                     Text("Device Support")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(inkMuted)
                 }
-                .font(.caption.weight(.medium))
+                .font(.caption.weight(.semibold))
                 .padding(.top, 2)
             }
 
@@ -164,11 +170,12 @@ struct ContentView: View {
                 Text("LICENSE KEY")
                     .font(.caption.weight(.semibold))
                     .tracking(1.1)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(inkMuted)
 
                 HStack {
-                    TextField("FLUORITE-XXXXXX-XXXXXX", text: $licenseKey)
+                    TextField("YUMIFOV-XXXXXX-XXXXXX", text: $licenseKey)
                         .font(.system(.callout, design: .monospaced))
+                        .foregroundStyle(inkDark)
                         .textInputAutocapitalization(.characters)
                         .autocorrectionDisabled()
 
@@ -179,11 +186,15 @@ struct ContentView: View {
                         }
                     }
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color(red: 0.45, green: 0.23, blue: 0.68))
+                    .foregroundStyle(brandPurple)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 13)
                 .background(Color(red: 0.96, green: 0.95, blue: 0.99))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(borderTint, lineWidth: 1)
+                )
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
                 Button {
@@ -210,8 +221,11 @@ struct ContentView: View {
                 .disabled(isAuthenticating)
             }
             .padding(18)
-            .background(.ultraThinMaterial)
-            .background(Color.white.opacity(0.72))
+            .background(cardSurface)
+            .overlay(
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .stroke(borderTint, lineWidth: 1)
+            )
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .shadow(color: Color.purple.opacity(0.08), radius: 18, y: 8)
             .padding(.horizontal, 22)
@@ -227,22 +241,27 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(mainNavTab == 0 ? "Pick Your Game" : (mainNavTab == 1 ? "Logs" : "Settings"))
                         .font(.system(size: 32, weight: .bold))
-                        .foregroundStyle(Color(red: 0.13, green: 0.09, blue: 0.20))
+                        .foregroundStyle(inkDark)
 
                     if mainNavTab == 0 {
                         Text("Select the target application to begin your session.")
                             .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(inkMuted)
 
                         HStack(spacing: 10) {
-                            Image(systemName: "megaphone")
-                                .foregroundStyle(Color(red: 0.52, green: 0.28, blue: 0.74))
-                            Text("Fluorite External Is Best")
-                                .font(.subheadline.weight(.medium))
+                            Image(systemName: "megaphone.fill")
+                                .foregroundStyle(brandPurple)
+                            Text("Yumi Fov External Is Best")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(inkDark)
                             Spacer()
                         }
                         .padding(14)
-                        .background(Color.white.opacity(0.62))
+                        .background(Color(red: 0.94, green: 0.91, blue: 0.99).opacity(0.92))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .stroke(borderTint, lineWidth: 1)
+                        )
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
                         ForEach(games) { game in
@@ -257,17 +276,21 @@ struct ContentView: View {
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(game.name)
                                             .font(.title3.weight(.bold))
-                                            .foregroundStyle(Color(red: 0.14, green: 0.10, blue: 0.22))
+                                            .foregroundStyle(inkDark)
                                         Text(game.statusText)
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(Color(red: 0.85, green: 0.25, blue: 0.35))
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(Color(red: 0.82, green: 0.22, blue: 0.34))
                                     }
                                     Spacer()
                                     Image(systemName: "chevron.right")
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(inkMuted)
                                 }
                                 .padding(16)
-                                .background(Color.white.opacity(0.84))
+                                .background(cardSurface)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                        .stroke(borderTint, lineWidth: 1)
+                                )
                                 .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                                 .shadow(color: Color.black.opacity(0.04), radius: 10, y: 4)
                             }
@@ -278,9 +301,10 @@ struct ContentView: View {
                             ForEach(logs.indices, id: \.self) { idx in
                                 Text(logs[idx])
                                     .font(.system(.footnote, design: .monospaced))
+                                    .foregroundStyle(inkDark)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(12)
-                                    .background(Color.white.opacity(0.75))
+                                    .background(cardSurface)
                                     .clipShape(RoundedRectangle(cornerRadius: 12))
                             }
                         }
@@ -290,9 +314,11 @@ struct ContentView: View {
                                 isAuthenticated = false
                                 selectedGame = nil
                             }
+                            .font(.headline)
+                            .foregroundStyle(inkDark)
                             .frame(maxWidth: .infinity)
                             .padding()
-                            .background(Color.white.opacity(0.82))
+                            .background(cardSurface)
                             .clipShape(RoundedRectangle(cornerRadius: 16))
                         }
                     }
@@ -318,7 +344,7 @@ struct ContentView: View {
                             Image(systemName: "chevron.left")
                                 .font(.headline.weight(.semibold))
                                 .frame(width: 40, height: 40)
-                                .background(Color.white.opacity(0.78))
+                                .background(cardSurface)
                                 .clipShape(Circle())
                         }
 
@@ -329,7 +355,7 @@ struct ContentView: View {
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .background(Color.white.opacity(0.82))
+                        .background(cardSurface)
                         .clipShape(Capsule())
 
                         Spacer()
@@ -343,11 +369,11 @@ struct ContentView: View {
                                 .font(.headline.weight(.semibold))
                                 .foregroundStyle(Color(red: 0.72, green: 0.16, blue: 0.25))
                                 .frame(width: 40, height: 40)
-                                .background(Color.white.opacity(0.78))
+                                .background(cardSurface)
                                 .clipShape(Circle())
                         }
                     }
-                    .foregroundStyle(Color(red: 0.14, green: 0.10, blue: 0.22))
+                    .foregroundStyle(inkDark)
 
                     VStack(alignment: .leading, spacing: 8) {
                         Text("\(selectedTab.rawValue) Modules")
@@ -358,7 +384,7 @@ struct ContentView: View {
                             Circle()
                                 .fill(Color.green)
                                 .frame(width: 7, height: 7)
-                            Text("FLUORITE")
+                            Text("YUMI FOV")
                                 .font(.caption2.weight(.bold))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
@@ -367,7 +393,7 @@ struct ContentView: View {
 
                             Text("\(activeCount(for: game)) / \(game.totalModules) ACTIVE")
                                 .font(.caption2.weight(.bold))
-                                .foregroundStyle(Color.white.opacity(0.85))
+                                .foregroundStyle(Color.white.opacity(0.88))
                         }
                         .foregroundStyle(.white)
                     }
@@ -408,7 +434,7 @@ struct ContentView: View {
         return HStack(spacing: 12) {
             Image(systemName: item.icon)
                 .font(.title3)
-                .foregroundStyle(Color(red: 0.48, green: 0.25, blue: 0.70))
+                .foregroundStyle(brandPurple)
                 .frame(width: 46, height: 46)
                 .background(Color(red: 0.94, green: 0.92, blue: 0.99))
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -416,18 +442,18 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.title)
                     .font(.headline)
-                    .foregroundStyle(Color(red: 0.14, green: 0.10, blue: 0.22))
+                    .foregroundStyle(inkDark)
 
                 HStack(spacing: 6) {
                     Text(item.subtitle)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(inkMuted)
                     Text(item.badge)
                         .font(.system(size: 10, weight: .bold))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(item.isLocked ? Color.gray.opacity(0.2) : Color.green.opacity(0.16))
-                        .foregroundStyle(item.isLocked ? .secondary : Color.green.opacity(0.85))
+                        .background(item.isLocked ? Color.gray.opacity(0.18) : Color.green.opacity(0.16))
+                        .foregroundStyle(item.isLocked ? inkMuted : Color.green.opacity(0.85))
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                 }
             }
@@ -448,11 +474,15 @@ struct ContentView: View {
                 }
             ))
             .labelsHidden()
-            .tint(Color(red: 0.48, green: 0.24, blue: 0.72))
+            .tint(brandPurple)
             .disabled(item.isLocked)
         }
         .padding(14)
-        .background(Color.white.opacity(0.88))
+        .background(cardSurface)
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(borderTint, lineWidth: 1)
+        )
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .shadow(color: Color.black.opacity(0.03), radius: 8, y: 3)
     }
@@ -465,8 +495,10 @@ struct ContentView: View {
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 12)
-        .background(.ultraThinMaterial)
-        .background(Color.white.opacity(0.85))
+        .background(cardSurface)
+        .overlay(
+            Capsule().stroke(borderTint, lineWidth: 1)
+        )
         .clipShape(Capsule())
         .shadow(color: Color.purple.opacity(0.12), radius: 16, y: 6)
     }
@@ -488,7 +520,7 @@ struct ContentView: View {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 9)
-                    .foregroundStyle(active ? Color(red: 0.45, green: 0.20, blue: 0.68) : .secondary)
+                    .foregroundStyle(active ? brandPurple : inkMuted)
                     .background(active ? Color(red: 0.92, green: 0.88, blue: 0.99) : Color.clear)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
@@ -496,8 +528,11 @@ struct ContentView: View {
             }
         }
         .padding(6)
-        .background(.ultraThinMaterial)
-        .background(Color.white.opacity(0.9))
+        .background(cardSurface)
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(borderTint, lineWidth: 1)
+        )
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .shadow(color: Color.purple.opacity(0.12), radius: 16, y: 6)
     }
@@ -510,7 +545,7 @@ struct ContentView: View {
                 Text(title)
                     .font(.caption2.weight(.semibold))
             }
-            .foregroundStyle(active ? Color(red: 0.46, green: 0.22, blue: 0.68) : .secondary)
+            .foregroundStyle(active ? brandPurple : inkMuted)
         }
         .buttonStyle(.plain)
     }
@@ -518,15 +553,19 @@ struct ContentView: View {
     private func brandLogoCard(size: CGFloat) -> some View {
         ZStack {
             RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
-                .fill(Color.white.opacity(0.92))
+                .fill(Color.white)
+                .overlay(
+                    RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+                        .stroke(borderTint, lineWidth: 1)
+                )
                 .shadow(color: Color.purple.opacity(0.10), radius: 10, y: 4)
 
-            if UIImage(named: "FluoriteLogo") != nil {
-                Image("FluoriteLogo")
+            if let logo = resolveBrandLogo() {
+                Image(uiImage: logo)
                     .resizable()
                     .scaledToFill()
-                    .frame(width: size * 0.78, height: size * 0.78)
-                    .clipShape(RoundedRectangle(cornerRadius: size * 0.2, style: .continuous))
+                    .frame(width: size * 0.80, height: size * 0.80)
+                    .clipShape(RoundedRectangle(cornerRadius: size * 0.20, style: .continuous))
             } else {
                 Image(systemName: "sparkles.rectangle.stack.fill")
                     .font(.system(size: size * 0.42))
@@ -540,6 +579,19 @@ struct ContentView: View {
             }
         }
         .frame(width: size, height: size)
+    }
+
+    private func resolveBrandLogo() -> UIImage? {
+        if let custom = UIImage(named: "FluoriteLogo") {
+            return custom
+        }
+        if let yumi = UIImage(named: "YumiLogo") {
+            return yumi
+        }
+        if let appIcon = UIImage(named: "AppIcon") {
+            return appIcon
+        }
+        return nil
     }
 
     private func toastPill(text: String) -> some View {
