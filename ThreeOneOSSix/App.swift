@@ -1,249 +1,162 @@
-import SwiftUI
-import UIKit
+class AppState: ObservableObject {
+    @Published var exploitStatus: ExploitStatus = .notStarted
+    @Published var unsupportedMessage: String?
+    @Published var kernelExploitRunning = false
 
-@main
-struct ThreeOneOSSixApp: App {
-    @UIApplicationDelegateAdaptor(ThreeOneOSSixAppDelegate.self) private var appDelegate
-    @StateObject private var appState = AppState()
-    @StateObject private var incomingURLRouter = IncomingURLRouter.shared
-    @StateObject private var patchDraftCoordinator = PatchDraftCoordinator()
-    @StateObject private var fileOperationCoordinator = FileOperationCoordinator()
-    @StateObject private var patchStore = PatchProjectStore()
-    @StateObject private var repositoryStore = PackageRepositoryStore()
-    @StateObject private var migrationTaskCenter = MigrationTaskCenter()
-    @StateObject private var themeManager = AppThemeManager()
-    @AppStorage(AppLanguage.storageKey) private var languageCode = AppLanguage.english.rawValue
-    @State private var showOnboarding = false
-    @State private var showAttribution = false
-    @State private var showSharedDuplicate = false
-    @State private var sharedDuplicateName = ""
-    @State private var sharedDuplicateChoice: Int?
-    @State private var updateOffer: AppUpdateChecker.Offer?
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var autoRunAttempted = false
 
-    init() {
-        setupLogCapture()
-        let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-        let appBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
-        log("app: 5013 \(appVersion) (\(appBuild)) launching — iOS \(AppInfo.osVersion) (\(AppInfo.osBuild)) \(AppInfo.machineName)")
-        LegacyStorageMigration.migrateIfNeeded()
-        SandboxAccess.prepare()
-        TempSpaceRegistry.purgeExpired()
-        OnboardingStore.markCompleted()
+    var kernelExploitApplicable: Bool {
+        KernelExploit.isApplicable(
+            major: AppInfo.versionTuple.major,
+            minor: AppInfo.versionTuple.minor,
+            patch: AppInfo.versionTuple.patch,
+            build: AppInfo.osBuild
+        )
     }
 
-    private var language: AppLanguage {
-        AppLanguage(rawValue: languageCode) ?? .english
-    }
+    var isSupported: Bool { unsupportedMessage == nil }
 
-    private func checkForUpdate() {
-        // Update popup disabled
-    }
-
-    private func checkForUpdateThrottled() {
-        // Update popup disabled
-    }
-
-    var body: some Scene {
-        WindowGroup {
-            ZStack {
-                ContentView()
-                    .environmentObject(appState)
-                    .environmentObject(patchDraftCoordinator)
-                    .environmentObject(fileOperationCoordinator)
-                    .environmentObject(patchStore)
-                    .environmentObject(repositoryStore)
-                    .environmentObject(migrationTaskCenter)
-                    .environmentObject(themeManager)
-                    .environment(\.appTheme, themeManager.palette)
-                    .environment(\.appLanguage, language)
-                    .environment(\.locale, language.locale)
-            }
-            .tint(themeManager.palette.accent)
-            .safeAreaInset(edge: .top) {
-                if let request = incomingURLRouter.currentRequest {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text(language.text("shared.receiving"))
-                        Text(request.url.isFileURL ? request.url.lastPathComponent : language.text("patch.title"))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    .font(.caption)
-                    .padding(8)
-                    .frame(maxWidth: .infinity)
-                    .background(.thinMaterial)
-                }
-            }
-            .task(id: patchDraftCoordinator.importRequest?.id) {
-                await consumeExternalImport()
-            }
-            .task(id: incomingURLRouter.currentRequest?.id) {
-                await consumeIncomingURL()
-            }
-            .displayIdentityAttribution(isPresented: $showAttribution, enabled: true)
-            .sheet(isPresented: $showAttribution) {
-                DisplayAttributionSheet()
-                    .environment(\.appTheme, themeManager.palette)
-                    .environment(\.appLanguage, language)
-            }
-            .onAppear {
-                AppNoticeCenter.shared.bind(themeManager: themeManager)
-                appState.detectSupport()
-                migrationTaskCenter.refreshPendingResumes()
-                Self.sweepSystemInbox()
-            }
-            .onChange(of: scenePhase) { phase in
-                guard phase == .active else { return }
-                AppNoticeCenter.shared.bind(themeManager: themeManager)
-                Self.sweepSystemInbox(logEmpty: false)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                    Self.sweepSystemInbox(logEmpty: false)
-                }
-                appState.detectSupport()
-            }
-            .alert(language.text("shared.duplicate_title"), isPresented: $showSharedDuplicate) {
-                Button(language.text("shared.replace"), role: .destructive) { sharedDuplicateChoice = 1 }
-                Button(language.text("shared.keep_both")) { sharedDuplicateChoice = 2 }
-                Button(language.text("common.cancel"), role: .cancel) { sharedDuplicateChoice = 0 }
-            } message: {
-                Text(language.text("shared.duplicate_message", sharedDuplicateName))
-            }
-            .onOpenURL { url in
-                log("app: SwiftUI onOpenURL isFile=\(url.isFileURL) extension=\(url.pathExtension)")
-                incomingURLRouter.enqueue(url)
-            }
-            .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
-                ThreeOneOSSixSceneDelegate.forwardUserActivity(activity)
-            }
-            .onChange(of: incomingURLRouter.overflowID) { _ in
-                AppNoticeCenter.shared.show(kind: .warning, title: language.text("shared.failed"), message: language.text("shared.queue_full"))
-            }
-        }
-    }
-
-    @MainActor
-    private static func sweepSystemInbox(logEmpty: Bool = false) {
-        let pending = ExternalDocumentInbox.pendingSystemInboxFiles()
-        if !pending.isEmpty {
-            for url in pending {
-                log("app: sweeping system inbox file=\(url.lastPathComponent) parent=\(url.deletingLastPathComponent().lastPathComponent)")
-                IncomingURLRouter.shared.enqueue(url)
-            }
-        } else if logEmpty {
-            log("app: inbox sweep empty (\(ExternalDocumentInbox.inboxDiagnosticSummary()))")
-        }
-    }
-
-    private func consumeIncomingURL() async {
-        guard let request = incomingURLRouter.currentRequest else { return }
+    func detectSupport() {
         let v = AppInfo.versionTuple
-        let deviceAllowed = ExploitSupportPolicy.isSupported(
-            major: v.major, minor: v.minor, patch: v.patch, build: AppInfo.osBuild
-        ) || AirLiftService.usesAirLiftHomeMode
-        if !deviceAllowed {
-            AppNoticeCenter.shared.show(
-                kind: .warning,
-                title: language.text("dashboard.unsupported_device"),
-                message: language.text("dashboard.unsupported_message", AppInfo.osVersion)
-            )
-            incomingURLRouter.finish(request.id)
+        let supported = ExploitSupportPolicy.isSupported(
+            major: v.major,
+            minor: v.minor,
+            patch: v.patch,
+            build: AppInfo.osBuild
+        )
+#if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--simulate-access") {
+            exploitStatus = .success(method: "Simulator preview")
+        }
+#endif
+
+        unsupportedMessage = supported ? nil : "iOS \(AppInfo.osVersion) (\(AppInfo.osBuild))"
+        if let unsupportedMessage {
+            exploitStatus = .unsupported(unsupportedMessage)
             return
         }
-        do {
-            showAttribution = false
-            patchDraftCoordinator.prepareForSharedReceipt()
-            let url = try await request.preparedURL()
-            try Task.checkCancellation()
-            let kind: ExternalDocumentKind
-            if url.isFileURL { kind = await Task.detached { ExternalDocumentKind.classify(url) }.value }
-            else { kind = .patch }
-            log("app: processing shared document kind=\(kind.rawValue)")
-            switch kind {
-            case .patch:
-                try await presentSharedDestination(.patches)
-                try Task.checkCancellation()
-                patchStore.importPackage(from: PatchImportRoute.resolve(url))
-                while patchStore.isBusy { try await Task.sleep(nanoseconds: 100_000_000) }
-            case .wallpaper:
-                _ = try await Task.detached { try WallpaperPackageStore.importPackage(from: url) }.value
-                try await presentSharedDestination(.patches)
-                showSharedImportSuccess(request.url)
-            case .configuration:
-                _ = try await Task.detached { try MigrationConfigBackupService.importPackage(at: url) }.value
-                migrationTaskCenter.refreshStoredSets()
-                try await presentSharedDestination(.configurations)
-                showSharedImportSuccess(request.url)
-            case .saveBackup:
-                _ = try await Task.detached { try AppSaveBackupService.importArchive(at: url) }.value
-                try await presentSharedDestination(.backups)
-                showSharedImportSuccess(request.url)
-            case .fullBackup:
-                _ = try await Task.detached { try FullBackupService.importArchive(at: url) }.value
-                try await presentSharedDestination(.backups)
-                showSharedImportSuccess(request.url)
-            case .pairing:
-                while AirLiftService.shared.isBusy { try await Task.sleep(nanoseconds: 100_000_000) }
-                AirLiftService.shared.importPairing(at: url)
-                try await presentSharedDestination(.pairing)
-                while AirLiftService.shared.isBusy { try await Task.sleep(nanoseconds: 100_000_000) }
-                if AirLiftService.shared.errorMessage == nil {
-                    showSharedImportSuccess(request.url)
-                }
-            case .file:
-                let existing = try await Task.detached {
-                    try ExternalDocumentInbox.receivedFile(named: url.lastPathComponent)
-                }.value
-                var replaceExisting = false
-                if let existing {
-                    while hasBlockingPresentation { try await Task.sleep(nanoseconds: 100_000_000) }
-                    try Task.checkCancellation()
-                    sharedDuplicateName = existing.lastPathComponent
-                    sharedDuplicateChoice = nil
-                    showSharedDuplicate = true
-                    defer { showSharedDuplicate = false }
-                    while sharedDuplicateChoice == nil {
-                        try await Task.sleep(nanoseconds: 100_000_000)
-                    }
-                    try Task.checkCancellation()
-                    if sharedDuplicateChoice == 0 {
-                        incomingURLRouter.finish(request.id)
-                        return
-                    }
-                    replaceExisting = sharedDuplicateChoice == 1
-                }
-                let shouldReplace = replaceExisting
-                let directory = try await Task.detached {
-                    if shouldReplace, let existing {
-                        return try ExternalDocumentInbox.replaceReceivedFile(url, existing: existing)
-                    }
-                    return try ExternalDocumentInbox.keepForBrowsing(url)
-                }.value
-                try await presentSharedDestination(.files(directory))
-                showSharedImportSuccess(request.url)
+
+        if KernelExploit.isLegacyContainerMode {
+            if !exploitStatus.isSuccess {
+                exploitStatus = .success(method: "MHA container mode")
+                log("app: iOS \(AppInfo.osVersion) running in MHA/TrollStore container mode (kernel exploit skipped)")
             }
-        } catch is CancellationError {
             return
-        } catch {
-            log("app: shared document import failed — \(error.localizedDescription)")
-            AppNoticeCenter.shared.show(kind: .error, title: language.text("shared.failed"), message: language.errorText(error))
         }
-        incomingURLRouter.finish(request.id)
-    }
 
-    private func showSharedImportSuccess(_ source: URL) {
-        AppNoticeCenter.shared.show(kind: .success, title: language.text("shared.imported"), message: source.lastPathComponent)
-    }
-
-    private func presentSharedDestination(_ destination: PatchDraftCoordinator.SharedDestination) async throws {
-        patchDraftCoordinator.prepareForSharedReceipt()
-        while patchStore.isBusy || patchStore.passwordRequest != nil || hasBlockingPresentation {
-            try await Task.sleep(nanoseconds: 100_000_000)
+        if SandboxAccess.needsAirLift {
+            exploitStatus = .notStarted
+            return
         }
-        try Task.checkCancellation()
-        patchDraftCoordinator.showSharedDestination(destination)
+
+        let backend = SandboxAccess.backend
+        if backend == .badQuery || backend == .worseQuery {
+            runQueryAccessSetup(backend: backend, forceFresh: false)
+            return
+        }
+
+        let applicable = KernelExploit.isApplicable(
+            major: v.major,
+            minor: v.minor,
+            patch: v.patch,
+            build: AppInfo.osBuild
+        )
+        guard applicable else { return }
+
+        refreshKernelExploitStatus()
+        maybeAutoRunKernelExploit()
     }
 
-    private var hasBlockingPresentation: Bool {
-        
+    private func maybeAutoRunKernelExploit() {
+        guard !kernelExploitRunning,
+              !exploitStatus.isSuccess,
+              !exploitStatus.isFailed,
+              !autoRunAttempted else { return }
+        autoRunAttempted = true
+        log("app: starting kernel exploit automatically")
+        runKernelExploitIfNeeded()
+    }
+
+    private func refreshKernelExploitStatus() {
+        guard !kernelExploitRunning else { return }
+
+        if KernelExploit.requiresSandboxEscape {
+            if KernelExploit.hasSandboxAccess() {
+                if !exploitStatus.isSuccess {
+                    exploitStatus = .success(method: SandboxAccess.backend.displayName)
+                    log("app: existing \(SandboxAccess.backend.displayName) access is still active")
+                }
+            } else if exploitStatus.isSuccess {
+                exploitStatus = .notStarted
+                log("app: sandbox access is no longer active")
+            }
+        }
+    }
+
+    func runKernelExploitIfNeeded() {
+        guard !SandboxAccess.needsAirLift else { return }
+        let selectedBackend = SandboxAccess.backend
+        if selectedBackend == .badQuery || selectedBackend == .worseQuery {
+            runQueryAccessSetup(backend: selectedBackend, forceFresh: true)
+            return
+        }
+        refreshKernelExploitStatus()
+        guard !kernelExploitRunning,
+              !exploitStatus.isSuccess,
+              !exploitStatus.isFailed else { return }
+        kernelExploitRunning = true
+        exploitStatus = .notStarted
+        let backend = SandboxAccess.backend
+        log("app: running \(backend.displayName) access setup on background...")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let ok = KernelExploit.run()
+            DispatchQueue.main.async {
+                self.kernelExploitRunning = false
+                if ok {
+                    self.exploitStatus = .success(method: backend.displayName)
+                    if backend == .kernel {
+                        log("app: kernel access active")
+                    } else {
+                        log("app: \(backend.displayName) access active")
+                    }
+                } else {
+                    self.exploitStatus = .failed(method: backend.displayName, code: -1)
+                    if backend == .worseQuery && !SandboxAccess.hasAppGroup {
+                        log("app: worse_query needs an App Group; re-sign with a tool that provides one")
+                    } else {
+                        log("app: \(backend.displayName) setup failed — relaunch the app before retrying")
+                    }
+                }
+            }
+        }
+    }
+
+    private func runQueryAccessSetup(backend: SandboxBackend, forceFresh: Bool) {
+        guard !kernelExploitRunning, isSupported, kernelExploitApplicable,
+              SandboxAccess.backend == backend else { return }
+        kernelExploitRunning = true
+        if forceFresh || SandboxAccess.lastProbeResult == nil {
+            exploitStatus = .notStarted
+        }
+        log("app: verifying \(backend.displayName) access on background fresh=\(forceFresh)")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let ok = forceFresh ? KernelExploit.run() : SandboxAccess.probeCached()
+            DispatchQueue.main.async {
+                self.kernelExploitRunning = false
+                guard self.isSupported, self.kernelExploitApplicable,
+                      SandboxAccess.backend == backend else { return }
+                if ok && SandboxAccess.lastProbeResult != true {
+                    self.exploitStatus = .notStarted
+                    return
+                }
+                if ok {
+                    self.exploitStatus = .success(method: backend.displayName)
+                    log("app: \(backend.displayName) access verified")
+                } else {
+                    self.exploitStatus = .failed(method: backend.displayName, code: -1)
+                    log("app: \(backend.displayName) access verification failed; manual retry is available")
+                }
+            }
+        }
+    }
+}
