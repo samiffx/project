@@ -97,6 +97,15 @@ final class AppState: ObservableObject {
         }
     }
 
+    private nonisolated static func executeKernelExploitOffMain() -> Bool {
+        KernelExploit.run()
+    }
+
+    private nonisolated static func executeQueryProbeOffMain(forceFresh: Bool) -> (Bool, Bool?) {
+        let ok = forceFresh ? KernelExploit.run() : SandboxAccess.probeCached()
+        return (ok, SandboxAccess.lastProbeResult)
+    }
+
     func runKernelExploitIfNeeded() {
         guard !SandboxAccess.needsAirLift else { return }
         let selectedBackend = SandboxAccess.backend
@@ -116,9 +125,9 @@ final class AppState: ObservableObject {
         let hasAppGroup = SandboxAccess.hasAppGroup
         log("app: running \(backendName) access setup on background...")
 
-        Task { @MainActor [weak self] in
+        Task { [weak self] in
             let ok = await Task.detached(priority: .userInitiated) {
-                KernelExploit.run()
+                Self.executeKernelExploitOffMain()
             }.value
 
             guard let self else { return }
@@ -152,15 +161,12 @@ final class AppState: ObservableObject {
         let backendName = backend.displayName
         log("app: verifying \(backendName) access on background fresh=\(forceFresh)")
 
-        Task { @MainActor [weak self] in
-            let outcome: (Bool, Bool?) = await Task.detached(priority: .userInitiated) {
-                let result = forceFresh ? KernelExploit.run() : SandboxAccess.probeCached()
-                return (result, SandboxAccess.lastProbeResult)
+        Task { [weak self] in
+            let (ok, lastProbe) = await Task.detached(priority: .userInitiated) {
+                Self.executeQueryProbeOffMain(forceFresh: forceFresh)
             }.value
 
             guard let self else { return }
-            let ok = outcome.0
-            let lastProbe = outcome.1
             self.kernelExploitRunning = false
             guard self.isSupported, self.kernelExploitApplicable,
                   SandboxAccess.backend == backend else { return }
