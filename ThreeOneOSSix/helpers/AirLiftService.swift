@@ -223,3 +223,17 @@ final class AirLiftService: ObservableObject {
             return "airlift.status.sent"
         }
     }
+
+    private nonisolated static func stageFiles(from source: URL, to staging: URL) throws {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+        let files = try FileManager.default.contentsOfDirectory(at: source, includingPropertiesForKeys: Array(keys))
+        guard !files.isEmpty, files.count <= AirLiftPolicy.maximumFiles else { throw AirLiftError.sourceInvalid }
+        var total: Int64 = 0
+        for file in files {
+            let values = try file.resourceValues(forKeys: keys)
+            guard values.isRegularFile == true, values.isSymbolicLink != true,
+                  !file.lastPathComponent.hasPrefix("."),
+                  !file.lastPathComponent.contains("\\"),
+                  !file.lastPathComponent.utf8.contains(0), let size = values.fileSize,
+                  size >= 0, Int64(size) <= AirLiftPolicy.maximumPayloadBytes - total else {
+                
