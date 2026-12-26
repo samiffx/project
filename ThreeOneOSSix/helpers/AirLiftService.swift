@@ -288,5 +288,122 @@ final class AirLiftService: ObservableObject {
         while let ptr = current {
             defer { current = ptr.pointee.ifa_next }
             let flags = Int32(ptr.pointee.ifa_flags)
-            guard (flags & IFF_UP) != 0, (flags & IFF_RUNNING) != 0,
-                  let namePtr = ptr
+            guard (flags & IFF_UP) != 0,
+                  (flags & IFF_RUNNING) != 0,
+                  let namePtr = ptr.pointee.ifa_name,
+                  let addr = ptr.pointee.ifa_addr else {
+                continue
+            }
+            let name = String(cString: namePtr)
+            guard name.hasPrefix("utun") else { continue }
+            let family = Int32(addr.pointee.sa_family)
+            guard family == AF_INET else { continue }
+            var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            var sin = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+            guard inet_ntop(AF_INET, &sin, &buffer, socklen_t(INET_ADDRSTRLEN)) != nil else { continue }
+            let ip = String(cString: buffer)
+            if ip.hasPrefix("10.7.") {
+                return (name, ip)
+            }
+            if fallback == nil {
+                fallback = (name, ip)
+            }
+        }
+        return fallback
+    }
+
+    private nonisolated static func canConnectTCP(host: String, port: UInt16, timeoutMs: Int32) -> Bool {
+        var addr4 = in_addr()
+        if host.withCString({ inet_pton(AF_INET, $0, &addr4) }) == 1 {
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            guard fd >= 0 else { return false }
+            defer { close(fd) }
+            var sin = sockaddr_in()
+            sin.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            sin.sin_family = sa_family_t(AF_INET)
+            sin.sin_port = port.bigEndian
+            sin.sin_addr = addr4
+            return nonBlockingConnect(fd: fd, timeoutMs: timeoutMs) {
+                withUnsafePointer(to: &sin) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    }
+                }
+            }
+        }
+
+        var addr6 = in6_addr()
+        if host.withCString({ inet_pton(AF_INET6, $0, &addr6) }) == 1 {
+            let fd = socket(AF_INET6, SOCK_STREAM, 0)
+            guard fd >= 0 else { return false }
+            defer { close(fd) }
+            var sin6 = sockaddr_in6()
+            sin6.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+            sin6.sin6_family = sa_family_t(AF_INET6)
+            sin6.sin6_port = port.bigEndian
+            sin6.sin6_addr = addr6
+            return nonBlockingConnect(fd: fd, timeoutMs: timeoutMs) {
+                withUnsafePointer(to: &sin6) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
+                    }
+                }
+            }
+        }
+
+        return false
+    }
+
+    private nonisolated static func nonBlockingConnect(
+        fd: Int32,
+        timeoutMs: Int32,
+        initiate: () -> Int32
+    ) -> Bool {
+        let flags = fcntl(fd, F_GETFL, 0)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { return false }
+        let rc = initiate()
+        if rc == 0 { return true }
+        guard errno == EINPROGRESS else { return false }
+        var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        let ready = poll(&pfd, 1, timeoutMs)
+        guard ready > 0 else { return false }
+        var soError: Int32 = 0
+        var errLen = socklen_t(MemoryLayout<Int32>.size)
+        guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &soError, &errLen) == 0 else { return false }
+        return soError == 0
+    }
+
+    private nonisolated static func namedError(_ key: String) -> Error {
+        NSError(domain: "AirLift", code: 2, userInfo: [NSLocalizedDescriptionKey: key])
+    }
+
+    private nonisolated static func transportError(_ pointer: UnsafeMutablePointer<CChar>?, fallback: AirLiftError) -> Error {
+        guard let pointer else { return fallback }
+        let message = String(cString: pointer).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !message.isEmpty else { return fallback }
+        return NSError(domain: "AirLift", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
+    private func perform(_ work: @escaping @Sendable () throws -> String) {
+        guard !isBusy else { return }
+        isBusy = true
+        errorMessage = nil
+        statusKey = "airlift.status.running"
+        queue.async {
+            let outcome = Result { try work() }
+            let hasPairing = FileManager.default.fileExists(atPath: Self.pairingURL.path)
+            let detectedFormat = hasPairing ? Self.detectPairingFormat() : nil
+            Task { @MainActor in
+                self.isBusy = false
+                self.hasPairing = hasPairing
+                self.pairingFormat = detectedFormat
+                switch outcome {
+                case .success(let key): self.statusKey = key
+                case .failure(let error):
+                    self.statusKey = "airlift.status.not_checked"
+                    self.errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+}
