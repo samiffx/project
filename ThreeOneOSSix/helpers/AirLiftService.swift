@@ -214,4 +214,12 @@ final class AirLiftService: ObservableObject {
                 catch { copyError = error }
             }
             if let accessError { throw accessError }
-            if let copyError
+            if let err = copyError { throw err }
+            host.withCString { OS5013AirLiftSetHost($0) }
+            var error: UnsafeMutablePointer<CChar>?
+            defer { OS5013AirLiftFree(error) }
+            let rc = OS5013AirLiftWrite(Self.pairingURL.path, staging.path, destination, &error)
+            guard rc == 0 else { throw Self.transportError(error, fallback: .sourceInvalid) }
+            return "airlift.status.sent"
+        }
+    }
