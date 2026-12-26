@@ -236,4 +236,57 @@ final class AirLiftService: ObservableObject {
                   !file.lastPathComponent.contains("\\"),
                   !file.lastPathComponent.utf8.contains(0), let size = values.fileSize,
                   size >= 0, Int64(size) <= AirLiftPolicy.maximumPayloadBytes - total else {
-                
+                throw AirLiftError.sourceInvalid
+            }
+            let remaining = Int(AirLiftPolicy.maximumPayloadBytes - total)
+            let data: Data
+            do { data = try AirLiftPolicy.readBounded(at: file, maximumBytes: remaining) }
+            catch AirLiftError.pairingTooLarge { throw AirLiftError.sourceInvalid }
+            guard data.count == size else { throw AirLiftError.sourceInvalid }
+            total += Int64(data.count)
+            try data.write(to: staging.appendingPathComponent(file.lastPathComponent), options: [.atomic, .completeFileProtection])
+        }
+    }
+
+    private nonisolated static func preflight(host: String) throws {
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        guard ExploitSupportPolicy.supportsAirLiftTransport(
+            major: os.majorVersion, minor: os.minorVersion, patch: os.patchVersion
+        ) else {
+            throw AirLiftError.unavailable
+        }
+        guard isValidHost(host) else {
+            throw Self.namedError("airlift.error.host_invalid")
+        }
+        guard FileManager.default.fileExists(atPath: pairingURL.path) else { throw AirLiftError.pairingMissing }
+        _ = try AirLiftPolicy.readPairing(at: pairingURL)
+        _ = ALGetGrappaToken
+    }
+
+    private nonisolated static func inspectTunnel(host: String) -> TunnelState {
+        let tunnelInterface = activeTunnelInterface()
+        let reachable = canConnectTCP(host: host, port: lockdowndPort, timeoutMs: 1_200)
+        if let iface = tunnelInterface {
+            if reachable {
+                return .connected(interface: iface.name, ip: iface.ip, lockdowndReachable: true)
+            }
+            return .hostUnreachable(interface: iface.name)
+        }
+        if reachable {
+            return .connected(interface: "loopback", ip: host, lockdowndReachable: true)
+        }
+        return .vpnMissing
+    }
+
+    private nonisolated static func activeTunnelInterface() -> (name: String, ip: String)? {
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0, let first = head else { return nil }
+        defer { freeifaddrs(head) }
+
+        var fallback: (name: String, ip: String)?
+        var current: UnsafeMutablePointer<ifaddrs>? = first
+        while let ptr = current {
+            defer { current = ptr.pointee.ifa_next }
+            let flags = Int32(ptr.pointee.ifa_flags)
+            guard (flags & IFF_UP) != 0, (flags & IFF_RUNNING) != 0,
+                  let namePtr = ptr
