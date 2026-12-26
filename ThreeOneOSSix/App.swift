@@ -116,7 +116,7 @@ final class AppState: ObservableObject {
         let hasAppGroup = SandboxAccess.hasAppGroup
         log("app: running \(backendName) access setup on background...")
 
-        Task { [weak self] in
+        Task { @MainActor [weak self] in
             let ok = await Task.detached(priority: .userInitiated) {
                 KernelExploit.run()
             }.value
@@ -126,16 +126,16 @@ final class AppState: ObservableObject {
             if ok {
                 self.exploitStatus = .success(method: backendName)
                 if backend == .kernel {
-                    self.log("app: kernel access active")
+                    log("app: kernel access active")
                 } else {
-                    self.log("app: \(backendName) access active")
+                    log("app: \(backendName) access active")
                 }
             } else {
                 self.exploitStatus = .failed(method: backendName, code: -1)
                 if backend == .worseQuery && !hasAppGroup {
-                    self.log("app: worse_query needs an App Group; re-sign with a tool that provides one")
+                    log("app: worse_query needs an App Group; re-sign with a tool that provides one")
                 } else {
-                    self.log("app: \(backendName) setup failed — relaunch the app before retrying")
+                    log("app: \(backendName) setup failed — relaunch the app before retrying")
                 }
             }
         }
@@ -152,13 +152,15 @@ final class AppState: ObservableObject {
         let backendName = backend.displayName
         log("app: verifying \(backendName) access on background fresh=\(forceFresh)")
 
-        Task { [weak self] in
-            let (ok, lastProbe) = await Task.detached(priority: .userInitiated) {
+        Task { @MainActor [weak self] in
+            let outcome: (Bool, Bool?) = await Task.detached(priority: .userInitiated) {
                 let result = forceFresh ? KernelExploit.run() : SandboxAccess.probeCached()
                 return (result, SandboxAccess.lastProbeResult)
             }.value
 
             guard let self else { return }
+            let ok = outcome.0
+            let lastProbe = outcome.1
             self.kernelExploitRunning = false
             guard self.isSupported, self.kernelExploitApplicable,
                   SandboxAccess.backend == backend else { return }
@@ -169,10 +171,10 @@ final class AppState: ObservableObject {
             }
             if ok {
                 self.exploitStatus = .success(method: backendName)
-                self.log("app: \(backendName) access verified")
+                log("app: \(backendName) access verified")
             } else {
                 self.exploitStatus = .failed(method: backendName, code: -1)
-                self.log("app: \(backendName) access verification failed; manual retry is available")
+                log("app: \(backendName) access verification failed; manual retry is available")
             }
         }
     }
