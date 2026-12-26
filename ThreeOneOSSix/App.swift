@@ -1,4 +1,8 @@
-class AppState: ObservableObject {
+import Foundation
+import Combine
+
+@MainActor
+final class AppState: ObservableObject {
     @Published var exploitStatus: ExploitStatus = .notStarted
     @Published var unsupportedMessage: String?
     @Published var kernelExploitRunning = false
@@ -104,28 +108,34 @@ class AppState: ObservableObject {
         guard !kernelExploitRunning,
               !exploitStatus.isSuccess,
               !exploitStatus.isFailed else { return }
+
         kernelExploitRunning = true
         exploitStatus = .notStarted
-        let backend = SandboxAccess.backend
-        log("app: running \(backend.displayName) access setup on background...")
-        DispatchQueue.global(qos: .userInitiated).async {
-            let ok = KernelExploit.run()
-            DispatchQueue.main.async {
-                self.kernelExploitRunning = false
-                if ok {
-                    self.exploitStatus = .success(method: backend.displayName)
-                    if backend == .kernel {
-                        log("app: kernel access active")
-                    } else {
-                        log("app: \(backend.displayName) access active")
-                    }
+        let backend = selectedBackend
+        let backendName = backend.displayName
+        let hasAppGroup = SandboxAccess.hasAppGroup
+        log("app: running \(backendName) access setup on background...")
+
+        Task { [weak self] in
+            let ok = await Task.detached(priority: .userInitiated) {
+                KernelExploit.run()
+            }.value
+
+            guard let self else { return }
+            self.kernelExploitRunning = false
+            if ok {
+                self.exploitStatus = .success(method: backendName)
+                if backend == .kernel {
+                    self.log("app: kernel access active")
                 } else {
-                    self.exploitStatus = .failed(method: backend.displayName, code: -1)
-                    if backend == .worseQuery && !SandboxAccess.hasAppGroup {
-                        log("app: worse_query needs an App Group; re-sign with a tool that provides one")
-                    } else {
-                        log("app: \(backend.displayName) setup failed — relaunch the app before retrying")
-                    }
+                    self.log("app: \(backendName) access active")
+                }
+            } else {
+                self.exploitStatus = .failed(method: backendName, code: -1)
+                if backend == .worseQuery && !hasAppGroup {
+                    self.log("app: worse_query needs an App Group; re-sign with a tool that provides one")
+                } else {
+                    self.log("app: \(backendName) setup failed — relaunch the app before retrying")
                 }
             }
         }
@@ -134,28 +144,35 @@ class AppState: ObservableObject {
     private func runQueryAccessSetup(backend: SandboxBackend, forceFresh: Bool) {
         guard !kernelExploitRunning, isSupported, kernelExploitApplicable,
               SandboxAccess.backend == backend else { return }
+
         kernelExploitRunning = true
         if forceFresh || SandboxAccess.lastProbeResult == nil {
             exploitStatus = .notStarted
         }
-        log("app: verifying \(backend.displayName) access on background fresh=\(forceFresh)")
-        DispatchQueue.global(qos: .userInitiated).async {
-            let ok = forceFresh ? KernelExploit.run() : SandboxAccess.probeCached()
-            DispatchQueue.main.async {
-                self.kernelExploitRunning = false
-                guard self.isSupported, self.kernelExploitApplicable,
-                      SandboxAccess.backend == backend else { return }
-                if ok && SandboxAccess.lastProbeResult != true {
-                    self.exploitStatus = .notStarted
-                    return
-                }
-                if ok {
-                    self.exploitStatus = .success(method: backend.displayName)
-                    log("app: \(backend.displayName) access verified")
-                } else {
-                    self.exploitStatus = .failed(method: backend.displayName, code: -1)
-                    log("app: \(backend.displayName) access verification failed; manual retry is available")
-                }
+        let backendName = backend.displayName
+        log("app: verifying \(backendName) access on background fresh=\(forceFresh)")
+
+        Task { [weak self] in
+            let (ok, lastProbe) = await Task.detached(priority: .userInitiated) {
+                let result = forceFresh ? KernelExploit.run() : SandboxAccess.probeCached()
+                return (result, SandboxAccess.lastProbeResult)
+            }.value
+
+            guard let self else { return }
+            self.kernelExploitRunning = false
+            guard self.isSupported, self.kernelExploitApplicable,
+                  SandboxAccess.backend == backend else { return }
+
+            if ok && lastProbe != true {
+                self.exploitStatus = .notStarted
+                return
+            }
+            if ok {
+                self.exploitStatus = .success(method: backendName)
+                self.log("app: \(backendName) access verified")
+            } else {
+                self.exploitStatus = .failed(method: backendName, code: -1)
+                self.log("app: \(backendName) access verification failed; manual retry is available")
             }
         }
     }
