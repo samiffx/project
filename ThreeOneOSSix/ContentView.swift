@@ -1,4 +1,5 @@
 import SwiftUI
+import Foundation
 import CryptoKit
 
 struct RemoteAppSettings: Codable, Equatable {
@@ -91,7 +92,7 @@ private enum CatalogSyncError: LocalizedError {
         case .missingFileURL:
             return "Patch has no download URL."
         case .sha256Mismatch(let expected, let actual):
-            return "SHA-256 mismatch (expected \(expected.prefix(12))…, got \(actual.prefix(12))…)."
+            return "SHA-256 mismatch (expected \(expected.prefix(12))..., got \(actual.prefix(12))...)."
         }
     }
 }
@@ -100,7 +101,7 @@ private enum CatalogSyncError: LocalizedError {
 final class CatalogSyncService: ObservableObject {
     static let shared = CatalogSyncService()
 
-    private let catalogEndpoint = "https://fluorite-dash.sksami8080.workers.dev/api/catalog"[cite: 1, 7]
+    private let catalogEndpoint = "https://fluorite-dash.sksami8080.workers.dev/api/catalog"
     private let fileManager = FileManager.default
 
     @Published private(set) var catalog: RemoteCatalogResponse?
@@ -147,7 +148,7 @@ final class CatalogSyncService: ObservableObject {
             }
 
             var request = URLRequest(url: url)
-            request.cachePolicy = .reloadIgnoringLocalCacheData
+            request.cachePolicy = URLRequest.CachePolicy.reloadIgnoringLocalCacheData
             request.timeoutInterval = 20
 
             let (data, response) = try await URLSession.shared.data(for: request)
@@ -157,7 +158,7 @@ final class CatalogSyncService: ObservableObject {
 
             let decoded = try JSONDecoder().decode(RemoteCatalogResponse.self, from: data)
             self.catalog = decoded
-            try? data.write(to: manifestCacheURL, options: .atomic)
+            try? data.write(to: manifestCacheURL, options: Data.WritingOptions.atomic)
 
             if downloadPatches && !decoded.servicePaused {
                 for item in decoded.patches {
@@ -196,7 +197,7 @@ final class CatalogSyncService: ObservableObject {
         }
 
         var request = URLRequest(url: url)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.cachePolicy = URLRequest.CachePolicy.reloadIgnoringLocalCacheData
         request.timeoutInterval = 30
 
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -212,7 +213,7 @@ final class CatalogSyncService: ObservableObject {
             }
         }
 
-        try data.write(to: destination, options: .atomic)
+        try data.write(to: destination, options: Data.WritingOptions.atomic)
         return destination
     }
 
@@ -272,91 +273,103 @@ struct ContentView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            List {
-                if let catalog = syncService.catalog {
-                    if catalog.servicePaused {
-                        Section {
-                            Text("IPA service is currently paused from Yumi Fov Dash.")
-                                .foregroundStyle(.orange)
-                        }
-                    } else if !syncService.isBuildAllowed(currentBuild: currentBuildNumber) {
-                        Section {
-                            Text("Build \(currentBuildNumber) is below minimum allowed (\(catalog.buildPolicy.minBuild)).")
-                                .foregroundStyle(.red)
-                        }
+        Group {
+            if #available(iOS 16.0, *) {
+                NavigationStack {
+                    contentList
+                }
+            } else {
+                NavigationView {
+                    contentList
+                }
+            }
+        }
+    }
+
+    private var contentList: some View {
+        List {
+            if let catalog = syncService.catalog {
+                if catalog.servicePaused {
+                    Section {
+                        Text("IPA service is currently paused from Yumi Fov Dash.")
+                            .foregroundColor(.orange)
+                    }
+                } else if !syncService.isBuildAllowed(currentBuild: currentBuildNumber) {
+                    Section {
+                        Text("Build \(currentBuildNumber) is below minimum allowed (\(catalog.buildPolicy.minBuild)).")
+                            .foregroundColor(.red)
                     }
                 }
+            }
 
-                Section("Remote Patches") {
-                    if let patches = syncService.catalog?.patches, !patches.isEmpty {
-                        ForEach(patches) { patch in
-                            Toggle(isOn: bindingForPatch(patch)) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack {
-                                        Text(patch.name).font(.headline)
-                                        Text(patch.statusText)
-                                            .font(.caption2)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(.ultraThinMaterial)
-                                            .clipShape(Capsule())
-                                    }
-                                    Text("\(patch.game) • v\(patch.version)")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+            Section("Remote Patches") {
+                if let patches = syncService.catalog?.patches, !patches.isEmpty {
+                    ForEach(patches) { patch in
+                        Toggle(isOn: bindingForPatch(patch)) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack {
+                                    Text(patch.name).font(.headline)
+                                    Text(patch.statusText)
+                                        .font(.caption2)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.secondary.opacity(0.18))
+                                        .clipShape(Capsule())
                                 }
+                                Text("\(patch.game) • v\(patch.version)")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
                             }
-                            .disabled(syncService.catalog?.servicePaused == true)
                         }
+                        .disabled(syncService.catalog?.servicePaused == true)
+                    }
+                } else {
+                    Text("No active patches available.")
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            if !statusBanner.isEmpty {
+                Section("Status") {
+                    Text(statusBanner).font(.footnote)
+                }
+            }
+
+            if let err = syncService.lastSyncError {
+                Section("Sync Error") {
+                    Text(err).font(.footnote).foregroundColor(.red)
+                }
+            }
+        }
+        .navigationTitle(appSettings?.appName ?? "Yumi Fov")
+        .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) {
+                Text(appSettings?.channelHandle ?? "@samiffx")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    Task { await syncService.syncCatalog(downloadPatches: true) }
+                } label: {
+                    if syncService.isSyncing {
+                        ProgressView()
                     } else {
-                        Text("No active patches available.")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                if !statusBanner.isEmpty {
-                    Section("Status") {
-                        Text(statusBanner).font(.footnote)
-                    }
-                }
-
-                if let err = syncService.lastSyncError {
-                    Section("Sync Error") {
-                        Text(err).font(.footnote).foregroundStyle(.red)
+                        Image(systemName: "arrow.clockwise")
                     }
                 }
             }
-            .navigationTitle(appSettings?.appName ?? "Yumi Fov")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Text(appSettings?.channelHandle ?? "@samiffx")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        Task { await syncService.syncCatalog(downloadPatches: true) }
-                    } label: {
-                        if syncService.isSyncing {
-                            ProgressView()
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                    }
-                }
-            }
-            .safeAreaInset(edge: .bottom) {
-                Text(appSettings?.footerText ?? "Yumi Fov • READY")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(.ultraThinMaterial)
-            }
-            .task {
-                await syncService.syncCatalog(downloadPatches: true)
-            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            Text(appSettings?.footerText ?? "Yumi Fov • READY")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(.ultraThinMaterial)
+        }
+        .task {
+            await syncService.syncCatalog(downloadPatches: true)
         }
     }
 
