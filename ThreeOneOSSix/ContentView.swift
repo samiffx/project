@@ -37,6 +37,22 @@ struct FluoriteGameProfile: Identifiable {
     let modules: [FluoriteCategory: [FluoriteModuleItem]]
 }
 
+private struct FluoriteContentTransition: ViewModifier {
+    let numeric: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, *) {
+            if numeric {
+                content.contentTransition(.numericText())
+            } else {
+                content.contentTransition(.opacity)
+            }
+        } else {
+            content
+        }
+    }
+}
+
 private struct FluoritePressButtonStyle: ButtonStyle {
     var scale: CGFloat = 0.965
 
@@ -303,7 +319,7 @@ struct ContentView: View {
                             Text(isAuthenticating ? "AUTHENTICATING..." : "Authenticate")
                                 .font(.headline)
                                 .foregroundStyle(.white)
-                                .contentTransition(.opacity)
+                                .modifier(FluoriteContentTransition(numeric: false))
                         }
                     }
                     .frame(height: 52)
@@ -349,7 +365,7 @@ struct ContentView: View {
                     Text(mainNavTab == 0 ? "Pick Your Game" : (mainNavTab == 1 ? "Logs" : "Settings"))
                         .font(.system(size: 32, weight: .bold))
                         .foregroundStyle(inkDark)
-                        .contentTransition(.opacity)
+                        .modifier(FluoriteContentTransition(numeric: false))
                         .animation(snappySpring, value: mainNavTab)
 
                     if mainNavTab == 0 {
@@ -516,7 +532,7 @@ struct ContentView: View {
                         Text("\(selectedTab.rawValue) Modules")
                             .font(.title.weight(.bold))
                             .foregroundStyle(.white)
-                            .contentTransition(.opacity)
+                            .modifier(FluoriteContentTransition(numeric: false))
 
                         HStack(spacing: 8) {
                             Circle()
@@ -532,7 +548,7 @@ struct ContentView: View {
                             Text("\(activeCount(for: game)) / \(game.totalModules) ACTIVE")
                                 .font(.caption2.weight(.bold))
                                 .foregroundStyle(Color.white.opacity(0.88))
-                                .contentTransition(.numericText())
+                                .modifier(FluoriteContentTransition(numeric: true))
                                 .animation(snappySpring, value: activeCount(for: game))
                         }
                         .foregroundStyle(.white)
@@ -583,15 +599,15 @@ struct ContentView: View {
                 .foregroundStyle(isOn ? .white : brandPurple)
                 .frame(width: 46, height: 46)
                 .background(
-                    isOn
-                        ? AnyShapeStyle(
-                            LinearGradient(
-                                colors: [brandPurple, Color(red: 0.62, green: 0.34, blue: 0.85)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
+                    ZStack {
+                        Color(red: 0.94, green: 0.92, blue: 0.99)
+                        LinearGradient(
+                            colors: [brandPurple, Color(red: 0.62, green: 0.34, blue: 0.85)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
                         )
-                        : AnyShapeStyle(Color(red: 0.94, green: 0.92, blue: 0.99))
+                        .opacity(isOn ? 1 : 0)
+                    }
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .animation(snappySpring, value: isOn)
