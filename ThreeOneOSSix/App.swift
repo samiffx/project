@@ -13,7 +13,7 @@ struct ThreeOneOSSixApp: App {
     @StateObject private var migrationTaskCenter = MigrationTaskCenter()
     @StateObject private var themeManager = AppThemeManager()
     @AppStorage(AppLanguage.storageKey) private var languageCode = AppLanguage.english.rawValue
-    @State private var showOnboarding = OnboardingStore.shouldShow()
+    @State private var showOnboarding = false
     @State private var showAttribution = false
     @State private var showSharedDuplicate = false
     @State private var sharedDuplicateName = ""
@@ -30,6 +30,7 @@ struct ThreeOneOSSixApp: App {
         LegacyStorageMigration.migrateIfNeeded()
         SandboxAccess.prepare()
         TempSpaceRegistry.purgeExpired()
+        OnboardingStore.markCompleted()
     }
 
     private var language: AppLanguage {
