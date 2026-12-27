@@ -22,7 +22,7 @@ final class AirLiftService: ObservableObject {
     static let shared = AirLiftService()
     static let defaultTargetHost = "10.7.0.1"
     private static let targetHostDefaultsKey = "airlift.target_host"
-    private static let lockdowndPort: UInt16 = 62078
+    private nonisolated static let lockdowndPort: UInt16 = 62078
 
     @Published private(set) var isBusy = false
     @Published private(set) var hasPairing = false
@@ -268,7 +268,8 @@ final class AirLiftService: ObservableObject {
 
     private nonisolated static func inspectTunnel(host: String) -> TunnelState {
         let tunnelInterface = activeTunnelInterface()
-        let reachable = canConnectTCP(host: host, port: lockdowndPort, timeoutMs: 1_200)
+        let port = Self.lockdowndPort
+        let reachable = canConnectTCP(host: host, port: port, timeoutMs: 1_200)
         if let iface = tunnelInterface {
             if reachable {
                 return .connected(interface: iface.name, ip: iface.ip, lockdowndReachable: true)
