@@ -362,7 +362,7 @@ struct ContentView: View {
         ZStack(alignment: .bottom) {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text(mainNavTab == 0 ? "Pick Your Game" : (mainNavTab == 1 ? "Logs" : "Settings"))
+                    Text(mainNavTabTitle)
                         .font(.system(size: 32, weight: .bold))
                         .foregroundStyle(inkDark)
                         .modifier(FluoriteContentTransition(numeric: false))
@@ -432,6 +432,16 @@ struct ContentView: View {
                             .animation(smoothSpring.delay(Double(index) * 0.05), value: isAuthenticated)
                         }
                     } else if mainNavTab == 1 {
+                        BundleDataScannerView(
+                            inkDark: inkDark,
+                            inkMuted: inkMuted,
+                            brandPurple: brandPurple,
+                            cardSurface: cardSurface,
+                            borderTint: borderTint,
+                            onLog: { msg in appendLog(msg) },
+                            onToast: { msg in showToast(msg) }
+                        )
+                    } else if mainNavTab == 2 {
                         VStack(alignment: .leading, spacing: 10) {
                             ForEach(logs.indices, id: \.self) { idx in
                                 Text(logs[idx])
@@ -665,13 +675,23 @@ struct ContentView: View {
         .animation(snappySpring, value: isOn)
     }
 
-    private var floatingMainTabBar: some View {
-        HStack(spacing: 14) {
-            tabButton(title: "Games", icon: "gamecontroller.fill", tag: 0)
-            tabButton(title: "Logs", icon: "doc.text.fill", tag: 1)
-            tabButton(title: "Settings", icon: "slider.horizontal.3", tag: 2)
+    private var mainNavTabTitle: String {
+        switch mainNavTab {
+        case 0: return "Pick Your Game"
+        case 1: return "Bundle Scanner"
+        case 2: return "Logs"
+        default: return "Settings"
         }
-        .padding(.horizontal, 14)
+    }
+
+    private var floatingMainTabBar: some View {
+        HStack(spacing: 8) {
+            tabButton(title: "Games", icon: "gamecontroller.fill", tag: 0)
+            tabButton(title: "Bundle", icon: "shippingbox.fill", tag: 1)
+            tabButton(title: "Logs", icon: "doc.text.fill", tag: 2)
+            tabButton(title: "Settings", icon: "slider.horizontal.3", tag: 3)
+        }
+        .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(cardSurface)
         .overlay(
@@ -735,7 +755,7 @@ struct ContentView: View {
                 Text(title)
                     .font(.caption2.weight(.semibold))
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 11)
             .padding(.vertical, 6)
             .foregroundStyle(active ? brandPurple : inkMuted)
             .background {
@@ -898,6 +918,510 @@ struct FluoriteBackgroundView: View {
                     }
                 }
             }
+        }
+    }
+}
+
+private enum BundleScanFilter: String, CaseIterable, Identifiable {
+    case all = "All"
+    case hasData = "Has Data"
+    case user = "User"
+    case system = "System"
+    var id: String { rawValue }
+}
+
+private struct ScannedAppBundleItem: Identifiable {
+    let id: String
+    let name: String
+    let bundleID: String
+    let version: String
+    let executable: String
+    let minOS: String
+    let bundlePath: String
+    let dataPath: String
+    let isSystem: Bool
+    let icon: UIImage?
+}
+
+private enum BundleBrowserTarget: Identifiable {
+    case bundle(ScannedAppBundleItem)
+    case data(ScannedAppBundleItem)
+
+    var id: String {
+        switch self {
+        case .bundle(let item): return "bundle:\(item.id)"
+        case .data(let item): return "data:\(item.id)"
+        }
+    }
+}
+
+private struct BundleDataScannerView: View {
+    let inkDark: Color
+    let inkMuted: Color
+    let brandPurple: Color
+    let cardSurface: Color
+    let borderTint: Color
+    let onLog: (String) -> Void
+    let onToast: (String) -> Void
+
+    @State private var items: [ScannedAppBundleItem] = []
+    @State private var searchText = ""
+    @State private var filter: BundleScanFilter = .all
+    @State private var isScanning = false
+    @State private var hasScanned = false
+    @State private var selectedItem: ScannedAppBundleItem?
+    @State private var browserTarget: BundleBrowserTarget?
+
+    private var filteredItems: [ScannedAppBundleItem] {
+        items.filter { item in
+            switch filter {
+            case .all: break
+            case .hasData: if item.dataPath.isEmpty { return false }
+            case .user: if item.isSystem { return false }
+            case .system: if !item.isSystem { return false }
+            }
+            guard !searchText.isEmpty else { return true }
+            let q = searchText.lowercased()
+            return item.name.lowercased().contains(q)
+                || item.bundleID.lowercased().contains(q)
+                || item.executable.lowercased().contains(q)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(inkMuted)
+                    TextField("Search app name, bundle ID...", text: $searchText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .foregroundStyle(inkDark)
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(inkMuted)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(cardSurface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(borderTint, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                Button {
+                    startScan()
+                } label: {
+                    HStack(spacing: 6) {
+                        if isScanning {
+                            ProgressView()
+                                .tint(.white)
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        Text(isScanning ? "Scanning" : "Scan")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .background(brandPurple)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .disabled(isScanning)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(BundleScanFilter.allCases) { f in
+                        let active = filter == f
+                        Button {
+                            filter = f
+                        } label: {
+                            Text(f.rawValue)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(active ? brandPurple : inkMuted)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(active ? Color(red: 0.92, green: 0.88, blue: 0.99) : cardSurface)
+                                .overlay(
+                                    Capsule().stroke(active ? brandPurple.opacity(0.35) : borderTint, lineWidth: 1)
+                                )
+                                .clipShape(Capsule())
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Text("\(filteredItems.count) apps")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(inkMuted)
+                }
+            }
+
+            if isScanning && items.isEmpty {
+                VStack(spacing: 10) {
+                    ProgressView()
+                        .tint(brandPurple)
+                    Text("Scanning app bundles & data containers...")
+                        .font(.subheadline)
+                        .foregroundStyle(inkMuted)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 36)
+                .background(cardSurface)
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            } else if filteredItems.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "shippingbox")
+                        .font(.title2)
+                        .foregroundStyle(brandPurple)
+                    Text(hasScanned ? "No matching bundles found" : "Tap Scan to inspect app bundles & data")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(inkMuted)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 32)
+                .background(cardSurface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .stroke(borderTint, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            } else {
+                LazyVStack(spacing: 10) {
+                    ForEach(filteredItems) { item in
+                        Button {
+                            selectedItem = item
+                        } label: {
+                            HStack(spacing: 12) {
+                                if let uiImage = item.icon {
+                                    Image(uiImage: uiImage)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: 44, height: 44)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                } else {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .fill(Color(red: 0.92, green: 0.88, blue: 0.99))
+                                            .frame(width: 44, height: 44)
+                                        Image(systemName: item.isSystem ? "gearshape.fill" : "app.fill")
+                                            .foregroundStyle(brandPurple)
+                                    }
+                                }
+
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(item.name)
+                                            .font(.subheadline.weight(.bold))
+                                            .foregroundStyle(inkDark)
+                                            .lineLimit(1)
+                                        if !item.version.isEmpty {
+                                            Text("v\(item.version)")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(brandPurple)
+                                        }
+                                    }
+                                    Text(item.bundleID)
+                                        .font(.caption)
+                                        .foregroundStyle(inkMuted)
+                                        .lineLimit(1)
+                                    HStack(spacing: 6) {
+                                        if !item.bundlePath.isEmpty {
+                                            bundleTag("BUNDLE", color: brandPurple)
+                                        }
+                                        if !item.dataPath.isEmpty {
+                                            bundleTag("DATA", color: Color(red: 0.14, green: 0.56, blue: 0.36))
+                                        }
+                                        if !item.executable.isEmpty {
+                                            Text(item.executable)
+                                                .font(.caption2.monospaced())
+                                                .foregroundStyle(inkMuted)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(inkMuted)
+                            }
+                            .padding(12)
+                            .background(cardSurface)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .stroke(borderTint, lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
+                        .buttonStyle(FluoritePressButtonStyle(scale: 0.98))
+                    }
+                }
+            }
+        }
+        .onAppear {
+            if !hasScanned && !isScanning {
+                startScan()
+            }
+        }
+        .sheet(item: $selectedItem) { item in
+            BundleDetailSheet(
+                item: item,
+                inkDark: inkDark,
+                inkMuted: inkMuted,
+                brandPurple: brandPurple,
+                onCopy: { label, value in
+                    UIPasteboard.general.string = value
+                    onToast("Copied \(label)")
+                    onLog("Copied \(label) for \(item.bundleID)")
+                },
+                onOpenBundle: {
+                    selectedItem = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        browserTarget = .bundle(item)
+                    }
+                },
+                onOpenData: {
+                    selectedItem = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        browserTarget = .data(item)
+                    }
+                }
+            )
+        }
+        .sheet(item: $browserTarget) { target in
+            NavigationView {
+                switch target {
+                case .bundle(let item):
+                    FileBrowserView(
+                        containerPath: item.bundlePath,
+                        title: "\(item.name) (.app)",
+                        bundleID: item.bundleID,
+                        readOnly: true
+                    )
+                case .data(let item):
+                    FileBrowserView(
+                        containerPath: item.dataPath,
+                        title: "\(item.name) (Data)",
+                        bundleID: item.bundleID,
+                        readOnly: false
+                    )
+                }
+            }
+            .navigationViewStyle(.stack)
+        }
+    }
+
+    private func bundleTag(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.system(size: 9, weight: .bold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.12))
+            .clipShape(Capsule())
+    }
+
+    private func startScan() {
+        guard !isScanning else { return }
+        isScanning = true
+        Task.detached(priority: .userInitiated) {
+            let scanned = Self.performScan()
+            await MainActor.run {
+                items = scanned
+                hasScanned = true
+                isScanning = false
+                onLog("Bundle scan finished: \(scanned.count) apps")
+            }
+        }
+    }
+
+    private static func performScan() -> [ScannedAppBundleItem] {
+        let apiApps = ContainerStore.installedAppsFromAPI(resolveContainers: true, includeUnresolved: true)
+        var byID: [String: ScannedAppBundleItem] = [:]
+        for app in apiApps {
+            byID[app.bundleID] = ScannedAppBundleItem(
+                id: app.bundleID,
+                name: app.displayName,
+                bundleID: app.bundleID,
+                version: app.version,
+                executable: "",
+                minOS: "",
+                bundlePath: "",
+                dataPath: app.containerPath,
+                isSystem: app.bundleID.hasPrefix("com.apple."),
+                icon: app.icon
+            )
+        }
+
+        let roots: [(path: String, nested: Bool, isSystem: Bool)] = [
+            ("/var/containers/Bundle/Application", true, false),
+            ("/Applications", false, true),
+            ("/System/Applications", false, true)
+        ]
+
+        let fm = FileManager.default
+        for root in roots {
+            let handle = ContainerStore.grantContainerAccess(root.path)
+            defer {
+                if handle >= 0 { SandboxAccess.release(handle) }
+            }
+            guard let entries = try? fm.contentsOfDirectory(atPath: root.path) else { continue }
+            let bundlePaths: [String]
+            if root.nested {
+                bundlePaths = entries.prefix(2_048).flatMap { entry -> [String] in
+                    guard UUID(uuidString: entry) != nil else { return [] }
+                    let dir = (root.path as NSString).appendingPathComponent(entry)
+                    let children = (try? fm.contentsOfDirectory(atPath: dir)) ?? []
+                    return children.prefix(16).compactMap { child in
+                        child.hasSuffix(".app") ? (dir as NSString).appendingPathComponent(child) : nil
+                    }
+                }
+            } else {
+                bundlePaths = entries.prefix(2_048).compactMap { entry in
+                    entry.hasSuffix(".app") ? (root.path as NSString).appendingPathComponent(entry) : nil
+                }
+            }
+
+            for bundlePath in bundlePaths {
+                let infoPath = (bundlePath as NSString).appendingPathComponent("Info.plist")
+                guard let data = try? Data(contentsOf: URL(fileURLWithPath: infoPath)),
+                      let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+                      let bundleID = plist["CFBundleIdentifier"] as? String, !bundleID.isEmpty else {
+                    continue
+                }
+                let displayName = (plist["CFBundleDisplayName"] as? String)
+                    ?? (plist["CFBundleName"] as? String)
+                    ?? (bundlePath as NSString).lastPathComponent.replacingOccurrences(of: ".app", with: "")
+                let version = (plist["CFBundleShortVersionString"] as? String)
+                    ?? (plist["CFBundleVersion"] as? String) ?? ""
+                let executable = plist["CFBundleExecutable"] as? String ?? ""
+                let minOS = plist["MinimumOSVersion"] as? String ?? ""
+
+                let existing = byID[bundleID]
+                let dataPath = existing?.dataPath ?? ContainerStore.currentAppContainerPath(bundleID: bundleID) ?? ""
+                byID[bundleID] = ScannedAppBundleItem(
+                    id: bundleID,
+                    name: existing?.name.isEmpty == false ? existing!.name : displayName,
+                    bundleID: bundleID,
+                    version: version.isEmpty ? (existing?.version ?? "") : version,
+                    executable: executable,
+                    minOS: minOS,
+                    bundlePath: bundlePath,
+                    dataPath: dataPath,
+                    isSystem: root.isSystem || bundleID.hasPrefix("com.apple."),
+                    icon: existing?.icon
+                )
+            }
+        }
+
+        return byID.values.sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+    }
+}
+
+private struct BundleDetailSheet: View {
+    let item: ScannedAppBundleItem
+    let inkDark: Color
+    let inkMuted: Color
+    let brandPurple: Color
+    let onCopy: (String, String) -> Void
+    let onOpenBundle: () -> Void
+    let onOpenData: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationView {
+            List {
+                Section("App Info") {
+                    detailRow("Name", value: item.name)
+                    detailRow("Bundle ID", value: item.bundleID)
+                    if !item.version.isEmpty { detailRow("Version", value: item.version) }
+                    if !item.executable.isEmpty { detailRow("Executable", value: item.executable) }
+                    if !item.minOS.isEmpty { detailRow("Min iOS", value: item.minOS) }
+                }
+
+                Section("Paths") {
+                    if !item.bundlePath.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Bundle (.app)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(inkMuted)
+                            Text(item.bundlePath)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(inkDark)
+                                .textSelection(.enabled)
+                        }
+                        Button {
+                            onOpenBundle()
+                        } label: {
+                            Label("Browse Bundle Files", systemImage: "shippingbox.fill")
+                        }
+                        Button {
+                            onCopy("Bundle Path", item.bundlePath)
+                        } label: {
+                            Label("Copy Bundle Path", systemImage: "doc.on.doc")
+                        }
+                    }
+
+                    if !item.dataPath.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Data Container")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(inkMuted)
+                            Text(item.dataPath)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(inkDark)
+                                .textSelection(.enabled)
+                        }
+                        Button {
+                            onOpenData()
+                        } label: {
+                            Label("Browse Data Container", systemImage: "folder.fill")
+                        }
+                        Button {
+                            onCopy("Data Path", item.dataPath)
+                        } label: {
+                            Label("Copy Data Path", systemImage: "doc.on.doc")
+                        }
+                    }
+                }
+            }
+            .navigationTitle(item.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private func detailRow(_ label: String, value: String) -> some View {
+        HStack {
+            Text(label)
+                .foregroundStyle(inkMuted)
+            Spacer()
+            Text(value)
+                .foregroundStyle(inkDark)
+                .multilineTextAlignment(.trailing)
+                .textSelection(.enabled)
+        }
+        .onTapGesture {
+            onCopy(label, value)
         }
     }
 }
