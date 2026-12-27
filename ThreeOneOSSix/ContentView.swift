@@ -37,6 +37,31 @@ struct FluoriteGameProfile: Identifiable {
     let modules: [FluoriteCategory: [FluoriteModuleItem]]
 }
 
+private struct FluoritePressButtonStyle: ButtonStyle {
+    var scale: CGFloat = 0.965
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? scale : 1.0)
+            .brightness(configuration.isPressed ? -0.02 : 0)
+            .animation(.spring(response: 0.24, dampingFraction: 0.72), value: configuration.isPressed)
+    }
+}
+
+private enum FluoriteHaptics {
+    static func impact(_ style: UIImpactFeedbackGenerator.FeedbackStyle = .light) {
+        let generator = UIImpactFeedbackGenerator(style: style)
+        generator.prepare()
+        generator.impactOccurred()
+    }
+
+    static func notify(_ type: UINotificationFeedbackGenerator.FeedbackType) {
+        let generator = UINotificationFeedbackGenerator()
+        generator.prepare()
+        generator.notificationOccurred(type)
+    }
+}
+
 struct ContentView: View {
     @State private var licenseKey = ""
     @State private var isAuthenticating = false
@@ -45,15 +70,32 @@ struct ContentView: View {
     @State private var selectedTab: FluoriteCategory = .aim
     @State private var activeStates: [String: Bool] = [:]
     @State private var toastMessage: String?
-    @State private var toastWorkItem: DispatchWorkItem?
+    @State private var toastTask: Task<Void, Never>?
+    @State private var authTask: Task<Void, Never>?
     @State private var mainNavTab = 0
     @State private var logs: [String] = ["Session initialized", "Device support verified"]
+    @State private var authCardAppeared = false
+    @State private var resetSpinAngle: Double = 0
+    @State private var navDirectionForward = true
+
+    @Namespace private var mainTabNamespace
+    @Namespace private var categoryTabNamespace
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let inkDark = Color(red: 0.11, green: 0.09, blue: 0.18)
     private let inkMuted = Color(red: 0.36, green: 0.34, blue: 0.45)
     private let brandPurple = Color(red: 0.46, green: 0.22, blue: 0.68)
     private let cardSurface = Color.white.opacity(0.95)
     private let borderTint = Color(red: 0.52, green: 0.36, blue: 0.72).opacity(0.22)
+
+    private var smoothSpring: Animation {
+        reduceMotion ? .linear(duration: 0.15) : .spring(response: 0.42, dampingFraction: 0.82, blendDuration: 0.12)
+    }
+
+    private var snappySpring: Animation {
+        reduceMotion ? .linear(duration: 0.12) : .spring(response: 0.30, dampingFraction: 0.76)
+    }
 
     private let games: [FluoriteGameProfile] = [
         FluoriteGameProfile(
@@ -115,27 +157,61 @@ struct ContentView: View {
             FluoriteBackgroundView()
                 .ignoresSafeArea()
 
-            if !isAuthenticated {
-                authScreen
-                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
-            } else if let game = selectedGame {
-                modulePanelScreen(game: game)
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
-            } else {
-                gamePickerScreen
-                    .transition(.opacity)
+            Group {
+                if !isAuthenticated {
+                    authScreen
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .asymmetric(
+                                    insertion: .opacity.combined(with: .scale(scale: 0.96)),
+                                    removal: .opacity.combined(with: .scale(scale: 1.04))
+                                )
+                        )
+                } else if let game = selectedGame {
+                    modulePanelScreen(game: game)
+                        .id(game.id)
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .asymmetric(
+                                    insertion: .move(edge: .trailing).combined(with: .opacity),
+                                    removal: .move(edge: .leading).combined(with: .opacity)
+                                )
+                        )
+                } else {
+                    gamePickerScreen
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .asymmetric(
+                                    insertion: .move(edge: navDirectionForward ? .trailing : .leading).combined(with: .opacity),
+                                    removal: .move(edge: navDirectionForward ? .leading : .trailing).combined(with: .opacity)
+                                )
+                        )
+                }
             }
+            .animation(smoothSpring, value: isAuthenticated)
+            .animation(smoothSpring, value: selectedGame?.id)
 
             if let toastMessage {
                 toastPill(text: toastMessage)
                     .padding(.top, 10)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .move(edge: .top)
+                                .combined(with: .scale(scale: 0.92))
+                                .combined(with: .opacity)
+                    )
                     .zIndex(20)
             }
         }
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: isAuthenticated)
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: selectedGame?.id)
-        .animation(.easeInOut(duration: 0.22), value: toastMessage)
+        .animation(snappySpring, value: toastMessage)
+        .onDisappear {
+            toastTask?.cancel()
+            authTask?.cancel()
+        }
     }
 
     private var authScreen: some View {
@@ -143,6 +219,8 @@ struct ContentView: View {
             Spacer()
 
             brandLogoCard(size: 88)
+                .scaleEffect(authCardAppeared ? 1.0 : 0.88)
+                .opacity(authCardAppeared ? 1.0 : 0.0)
 
             VStack(spacing: 6) {
                 Text("Yumi Fov")
@@ -165,6 +243,8 @@ struct ContentView: View {
                 .font(.caption.weight(.semibold))
                 .padding(.top, 2)
             }
+            .offset(y: authCardAppeared ? 0 : 12)
+            .opacity(authCardAppeared ? 1.0 : 0.0)
 
             VStack(alignment: .leading, spacing: 12) {
                 Text("LICENSE KEY")
@@ -181,7 +261,10 @@ struct ContentView: View {
 
                     Button("Paste") {
                         if let copied = UIPasteboard.general.string, !copied.isEmpty {
-                            licenseKey = copied.trimmingCharacters(in: .whitespacesAndNewlines)
+                            withAnimation(snappySpring) {
+                                licenseKey = copied.trimmingCharacters(in: .whitespacesAndNewlines)
+                            }
+                            FluoriteHaptics.impact(.light)
                             showToast("Key Pasted")
                         }
                     }
@@ -209,15 +292,29 @@ struct ContentView: View {
                             startPoint: .leading,
                             endPoint: .trailing
                         )
-                        .opacity(isAuthenticating ? 0.55 : 1.0)
+                        .opacity(isAuthenticating ? 0.82 : 1.0)
 
-                        Text(isAuthenticating ? "AUTHENTICATING..." : "Authenticate")
-                            .font(.headline)
-                            .foregroundStyle(.white)
+                        HStack(spacing: 10) {
+                            if isAuthenticating {
+                                ProgressView()
+                                    .tint(.white)
+                                    .controlSize(.small)
+                            }
+                            Text(isAuthenticating ? "AUTHENTICATING..." : "Authenticate")
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                                .contentTransition(.opacity)
+                        }
                     }
                     .frame(height: 52)
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .shadow(
+                        color: brandPurple.opacity(isAuthenticating ? 0.42 : 0.22),
+                        radius: isAuthenticating ? 14 : 8,
+                        y: isAuthenticating ? 6 : 4
+                    )
                 }
+                .buttonStyle(FluoritePressButtonStyle(scale: 0.97))
                 .disabled(isAuthenticating)
             }
             .padding(18)
@@ -229,9 +326,19 @@ struct ContentView: View {
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .shadow(color: Color.purple.opacity(0.08), radius: 18, y: 8)
             .padding(.horizontal, 22)
+            .offset(y: authCardAppeared ? 0 : 20)
+            .opacity(authCardAppeared ? 1.0 : 0.0)
 
             Spacer()
             Spacer()
+        }
+        .onAppear {
+            withAnimation(smoothSpring.delay(0.06)) {
+                authCardAppeared = true
+            }
+        }
+        .onDisappear {
+            authCardAppeared = false
         }
     }
 
@@ -242,6 +349,8 @@ struct ContentView: View {
                     Text(mainNavTab == 0 ? "Pick Your Game" : (mainNavTab == 1 ? "Logs" : "Settings"))
                         .font(.system(size: 32, weight: .bold))
                         .foregroundStyle(inkDark)
+                        .contentTransition(.opacity)
+                        .animation(snappySpring, value: mainNavTab)
 
                     if mainNavTab == 0 {
                         Text("Select the target application to begin your session.")
@@ -264,10 +373,14 @@ struct ContentView: View {
                         )
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
-                        ForEach(games) { game in
+                        ForEach(Array(games.enumerated()), id: \.element.id) { index, game in
                             Button {
-                                selectedGame = game
-                                selectedTab = game.modules.keys.contains(.aim) ? .aim : .skins
+                                navDirectionForward = true
+                                FluoriteHaptics.impact(.medium)
+                                withAnimation(smoothSpring) {
+                                    selectedGame = game
+                                    selectedTab = game.modules.keys.contains(.aim) ? .aim : .skins
+                                }
                                 appendLog("Opened \(game.name)")
                             } label: {
                                 HStack(spacing: 14) {
@@ -294,7 +407,13 @@ struct ContentView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                                 .shadow(color: Color.black.opacity(0.04), radius: 10, y: 4)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(FluoritePressButtonStyle(scale: 0.975))
+                            .transition(
+                                reduceMotion
+                                    ? .opacity
+                                    : .move(edge: .bottom).combined(with: .opacity)
+                            )
+                            .animation(smoothSpring.delay(Double(index) * 0.05), value: isAuthenticated)
                         }
                     } else if mainNavTab == 1 {
                         VStack(alignment: .leading, spacing: 10) {
@@ -306,13 +425,19 @@ struct ContentView: View {
                                     .padding(12)
                                     .background(cardSurface)
                                     .clipShape(RoundedRectangle(cornerRadius: 12))
+                                    .transition(.move(edge: .top).combined(with: .opacity))
                             }
                         }
+                        .animation(snappySpring, value: logs.count)
                     } else {
                         VStack(spacing: 12) {
                             Button("Lock / Sign Out Key") {
-                                isAuthenticated = false
-                                selectedGame = nil
+                                FluoriteHaptics.impact(.medium)
+                                withAnimation(smoothSpring) {
+                                    isAuthenticated = false
+                                    selectedGame = nil
+                                    mainNavTab = 0
+                                }
                             }
                             .font(.headline)
                             .foregroundStyle(inkDark)
@@ -320,6 +445,7 @@ struct ContentView: View {
                             .padding()
                             .background(cardSurface)
                             .clipShape(RoundedRectangle(cornerRadius: 16))
+                            .buttonStyle(FluoritePressButtonStyle(scale: 0.975))
                         }
                     }
                 }
@@ -339,7 +465,11 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {
                         Button {
-                            selectedGame = nil
+                            navDirectionForward = false
+                            FluoriteHaptics.impact(.light)
+                            withAnimation(smoothSpring) {
+                                selectedGame = nil
+                            }
                         } label: {
                             Image(systemName: "chevron.left")
                                 .font(.headline.weight(.semibold))
@@ -347,6 +477,7 @@ struct ContentView: View {
                                 .background(cardSurface)
                                 .clipShape(Circle())
                         }
+                        .buttonStyle(FluoritePressButtonStyle(scale: 0.92))
 
                         HStack(spacing: 8) {
                             brandLogoCard(size: 32)
@@ -361,17 +492,23 @@ struct ContentView: View {
                         Spacer()
 
                         Button {
-                            activeStates.removeAll()
+                            FluoriteHaptics.notify(.warning)
+                            withAnimation(.spring(response: 0.45, dampingFraction: 0.65)) {
+                                resetSpinAngle -= 360
+                                activeStates.removeAll()
+                            }
                             showToast("All Modules Reset")
                             appendLog("Reset all modules for \(game.name)")
                         } label: {
                             Image(systemName: "arrow.counterclockwise")
                                 .font(.headline.weight(.semibold))
                                 .foregroundStyle(Color(red: 0.72, green: 0.16, blue: 0.25))
+                                .rotationEffect(.degrees(resetSpinAngle))
                                 .frame(width: 40, height: 40)
                                 .background(cardSurface)
                                 .clipShape(Circle())
                         }
+                        .buttonStyle(FluoritePressButtonStyle(scale: 0.92))
                     }
                     .foregroundStyle(inkDark)
 
@@ -379,6 +516,7 @@ struct ContentView: View {
                         Text("\(selectedTab.rawValue) Modules")
                             .font(.title.weight(.bold))
                             .foregroundStyle(.white)
+                            .contentTransition(.opacity)
 
                         HStack(spacing: 8) {
                             Circle()
@@ -394,6 +532,8 @@ struct ContentView: View {
                             Text("\(activeCount(for: game)) / \(game.totalModules) ACTIVE")
                                 .font(.caption2.weight(.bold))
                                 .foregroundStyle(Color.white.opacity(0.88))
+                                .contentTransition(.numericText())
+                                .animation(snappySpring, value: activeCount(for: game))
                         }
                         .foregroundStyle(.white)
                     }
@@ -412,8 +552,14 @@ struct ContentView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
 
                     let items = game.modules[selectedTab] ?? []
-                    ForEach(items) { item in
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                         moduleCardRow(gameName: game.name, item: item)
+                            .transition(
+                                reduceMotion
+                                    ? .opacity
+                                    : .move(edge: .bottom).combined(with: .opacity)
+                            )
+                            .animation(smoothSpring.delay(Double(min(index, 6)) * 0.03), value: selectedTab)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -434,10 +580,21 @@ struct ContentView: View {
         return HStack(spacing: 12) {
             Image(systemName: item.icon)
                 .font(.title3)
-                .foregroundStyle(brandPurple)
+                .foregroundStyle(isOn ? .white : brandPurple)
                 .frame(width: 46, height: 46)
-                .background(Color(red: 0.94, green: 0.92, blue: 0.99))
+                .background(
+                    isOn
+                        ? AnyShapeStyle(
+                            LinearGradient(
+                                colors: [brandPurple, Color(red: 0.62, green: 0.34, blue: 0.85)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        : AnyShapeStyle(Color(red: 0.94, green: 0.92, blue: 0.99))
+                )
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .animation(snappySpring, value: isOn)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.title)
@@ -464,10 +621,14 @@ struct ContentView: View {
                 get: { isOn },
                 set: { newValue in
                     guard !item.isLocked else {
+                        FluoriteHaptics.notify(.error)
                         showToast("\(item.title) Locked")
                         return
                     }
-                    activeStates[key] = newValue
+                    withAnimation(snappySpring) {
+                        activeStates[key] = newValue
+                    }
+                    FluoriteHaptics.impact(newValue ? .medium : .light)
                     let msg = newValue ? "\(item.title) Done" : "\(item.title) Restored"
                     showToast(msg)
                     appendLog(msg)
@@ -481,20 +642,21 @@ struct ContentView: View {
         .background(cardSurface)
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(borderTint, lineWidth: 1)
+                .stroke(isOn ? brandPurple.opacity(0.42) : borderTint, lineWidth: isOn ? 1.4 : 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .shadow(color: Color.black.opacity(0.03), radius: 8, y: 3)
+        .shadow(color: isOn ? brandPurple.opacity(0.10) : Color.black.opacity(0.03), radius: isOn ? 12 : 8, y: 3)
+        .animation(snappySpring, value: isOn)
     }
 
     private var floatingMainTabBar: some View {
-        HStack(spacing: 28) {
-            tabButton(title: "Games", icon: "gamecontroller.fill", active: mainNavTab == 0) { mainNavTab = 0 }
-            tabButton(title: "Logs", icon: "doc.text.fill", active: mainNavTab == 1) { mainNavTab = 1 }
-            tabButton(title: "Settings", icon: "slider.horizontal.3", active: mainNavTab == 2) { mainNavTab = 2 }
+        HStack(spacing: 14) {
+            tabButton(title: "Games", icon: "gamecontroller.fill", tag: 0)
+            tabButton(title: "Logs", icon: "doc.text.fill", tag: 1)
+            tabButton(title: "Settings", icon: "slider.horizontal.3", tag: 2)
         }
-        .padding(.horizontal, 28)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
         .background(cardSurface)
         .overlay(
             Capsule().stroke(borderTint, lineWidth: 1)
@@ -508,7 +670,8 @@ struct ContentView: View {
             ForEach(FluoriteCategory.allCases) { cat in
                 let active = selectedTab == cat
                 Button {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                    FluoriteHaptics.impact(.light)
+                    withAnimation(snappySpring) {
                         selectedTab = cat
                     }
                 } label: {
@@ -521,10 +684,15 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 9)
                     .foregroundStyle(active ? brandPurple : inkMuted)
-                    .background(active ? Color(red: 0.92, green: 0.88, blue: 0.99) : Color.clear)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background {
+                        if active {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(Color(red: 0.92, green: 0.88, blue: 0.99))
+                                .matchedGeometryEffect(id: "categoryPill", in: categoryTabNamespace)
+                        }
+                    }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(FluoritePressButtonStyle(scale: 0.94))
             }
         }
         .padding(6)
@@ -537,17 +705,32 @@ struct ContentView: View {
         .shadow(color: Color.purple.opacity(0.12), radius: 16, y: 6)
     }
 
-    private func tabButton(title: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func tabButton(title: String, icon: String, tag: Int) -> some View {
+        let active = mainNavTab == tag
+        return Button {
+            FluoriteHaptics.impact(.light)
+            withAnimation(snappySpring) {
+                mainNavTab = tag
+            }
+        } label: {
             VStack(spacing: 4) {
                 Image(systemName: icon)
                     .font(.callout)
                 Text(title)
                     .font(.caption2.weight(.semibold))
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
             .foregroundStyle(active ? brandPurple : inkMuted)
+            .background {
+                if active {
+                    Capsule()
+                        .fill(Color(red: 0.92, green: 0.88, blue: 0.99))
+                        .matchedGeometryEffect(id: "mainTabPill", in: mainTabNamespace)
+                }
+            }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FluoritePressButtonStyle(scale: 0.94))
     }
 
     private func brandLogoCard(size: CGFloat) -> some View {
@@ -615,26 +798,41 @@ struct ContentView: View {
     }
 
     private func authenticateAction() {
-        isAuthenticating = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
-            isAuthenticating = false
-            isAuthenticated = true
+        authTask?.cancel()
+        FluoriteHaptics.impact(.medium)
+        withAnimation(snappySpring) {
+            isAuthenticating = true
+        }
+        authTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            guard !Task.isCancelled else { return }
+            FluoriteHaptics.notify(.success)
+            withAnimation(smoothSpring) {
+                isAuthenticating = false
+                isAuthenticated = true
+            }
             appendLog("Authenticated key: \(licenseKey.isEmpty ? "DEMO" : licenseKey)")
         }
     }
 
     private func showToast(_ text: String) {
-        toastWorkItem?.cancel()
-        toastMessage = text
-        let item = DispatchWorkItem {
-            toastMessage = nil
+        toastTask?.cancel()
+        withAnimation(snappySpring) {
+            toastMessage = text
         }
-        toastWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: item)
+        toastTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(snappySpring) {
+                toastMessage = nil
+            }
+        }
     }
 
     private func appendLog(_ line: String) {
-        logs.insert(line, at: 0)
+        withAnimation(snappySpring) {
+            logs.insert(line, at: 0)
+        }
     }
 }
 
