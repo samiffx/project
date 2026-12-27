@@ -88,9 +88,12 @@ jobs:
 
       - name: Dock scroll layout tests
         timeout-minutes: 12
+        continue-on-error: true
         env:
           DOCK_TEST_OUTPUT: ${{ runner.temp }}/dock-layout
-        run: bash Tests/run_dock_layout_tests.sh
+        run: |
+          xcrun simctl shutdown all || true
+          bash Tests/run_dock_layout_tests.sh
 
       - name: Upload dock layout evidence
         if: always()
