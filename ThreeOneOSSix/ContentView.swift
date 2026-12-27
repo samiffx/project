@@ -1194,7 +1194,7 @@ private struct BundleDataScannerView: View {
                                         }
                                         if !item.executable.isEmpty {
                                             Text(item.executable)
-                                                .font(.caption2.monospaced())
+                                                .font(.system(.caption2, design: .monospaced))
                                                 .foregroundStyle(inkMuted)
                                                 .lineLimit(1)
                                         }
@@ -1444,7 +1444,7 @@ private struct BundleDetailSheet: View {
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(inkMuted)
                             Text(item.bundlePath)
-                                .font(.caption.monospaced())
+                                .font(.system(.caption, design: .monospaced))
                                 .foregroundStyle(inkDark)
                                 .textSelection(.enabled)
                         }
@@ -1466,7 +1466,7 @@ private struct BundleDetailSheet: View {
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(inkMuted)
                             Text(item.dataPath)
-                                .font(.caption.monospaced())
+                                .font(.system(.caption, design: .monospaced))
                                 .foregroundStyle(inkDark)
                                 .textSelection(.enabled)
                         }
