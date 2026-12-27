@@ -403,18 +403,18 @@ struct ContentView: View {
         } else {
             restorePatch(for: patch)
             enabledPatchIDs.remove(patch.id)
-            statusBanner = "Restored \(patch.name)."
         }
     }
 
-    private func resolvedTargetURLs(for patch: RemotePatchItem) -> [URL] {
-        let rawPaths = [patch.targetPath1, patch.targetPath2]
+    private func resolvedTargetPaths(for patch: RemotePatchItem) -> [String] {
+        [patch.targetPath1, patch.targetPath2]
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+            .filter { !$0.isEmpty && $0.hasPrefix("/") }
+            .map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+    }
 
-        return rawPaths.compactMap { raw in
-            raw.hasPrefix("/") ? URL(fileURLWithPath: raw) : nil
-        }
+    private func resolvedTargetURLs(for patch: RemotePatchItem) -> [URL] {
+        resolvedTargetPaths(for: patch).map { URL(fileURLWithPath: $0) }
     }
 
     private func applyPatchFile(_ fileURL: URL, for patch: RemotePatchItem) throws {
@@ -449,10 +449,45 @@ struct ContentView: View {
 
     private func restorePatch(for patch: RemotePatchItem) {
         let fm = FileManager.default
+        let targetPaths = Set(resolvedTargetPaths(for: patch))
+        let backupCenter = BackupCenter.shared
+        let allRecords = backupCenter.records()
+
+        var restoredCount = 0
+        var restoreErrors: [String] = []
+
+        for path in targetPaths {
+            let matching = allRecords.filter {
+                URL(fileURLWithPath: $0.targetPath).standardizedFileURL.path == path
+            }
+            let candidate = matching
+                .filter { $0.kind == .original }
+                .sorted { $0.createdAt < $1.createdAt }
+                .first
+                ?? matching.sorted { $0.createdAt > $1.createdAt }.first
+
+            if let record = candidate {
+                do {
+                    try backupCenter.restore(record)
+                    restoredCount += 1
+                } catch {
+                    restoreErrors.append("\(URL(fileURLWithPath: path).lastPathComponent): \(error.localizedDescription)")
+                }
+            }
+        }
+
         let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
         let safeBundle = patch.bundleId.isEmpty ? "default" : patch.bundleId
         let stagedDir = docs
             .appendingPathComponent("YumiFovCache/staged/\(safeBundle)", isDirectory: true)
         try? fm.removeItem(at: stagedDir)
+
+        if !restoreErrors.isEmpty {
+            statusBanner = "Restore partial/failed for \(patch.name): \(restoreErrors.joined(separator: "; "))"
+        } else if restoredCount > 0 {
+            statusBanner = "Restored \(restoredCount) target file(s) from BackupCenter."
+        } else {
+            statusBanner = "Restored \(patch.name) (staged cache cleared)."
+        }
     }
 }
