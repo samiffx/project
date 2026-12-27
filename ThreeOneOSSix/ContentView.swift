@@ -956,6 +956,7 @@ private enum BundleBrowserTarget: Identifiable {
 }
 
 private struct BundleDataScannerView: View {
+    @EnvironmentObject private var appState: AppState
     let inkDark: Color
     let inkMuted: Color
     let brandPurple: Color
@@ -969,6 +970,7 @@ private struct BundleDataScannerView: View {
     @State private var filter: BundleScanFilter = .all
     @State private var isScanning = false
     @State private var hasScanned = false
+    @State private var scanSummaryText = ""
     @State private var selectedItem: ScannedAppBundleItem?
     @State private var browserTarget: BundleBrowserTarget?
 
@@ -988,8 +990,55 @@ private struct BundleDataScannerView: View {
         }
     }
 
+    private var sandboxReady: Bool {
+        let backend = SandboxAccess.backend
+        let needsVerified = backend == .kernel || backend == .badQuery || backend == .worseQuery
+        let groupOK = !SandboxAccess.needsWorseQuery || SandboxAccess.hasAppGroup
+        return appState.isSupported && (!needsVerified || appState.exploitStatus.isSuccess) && groupOK
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: sandboxReady ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
+                    .foregroundStyle(sandboxReady ? Color(red: 0.14, green: 0.56, blue: 0.36) : Color(red: 0.86, green: 0.45, blue: 0.12))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(sandboxReady ? "Sandbox Ready (\(SandboxAccess.backend.rawValue))" : "Sandbox Not Ready (\(SandboxAccess.backend.rawValue))")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(inkDark)
+                    if !scanSummaryText.isEmpty {
+                        Text(scanSummaryText)
+                            .font(.caption2)
+                            .foregroundStyle(inkMuted)
+                            .lineLimit(1)
+                    } else if !sandboxReady {
+                        Text("Tap Activate to initialize container access")
+                            .font(.caption2)
+                            .foregroundStyle(inkMuted)
+                    }
+                }
+                Spacer()
+                if !sandboxReady {
+                    Button("Activate") {
+                        appState.detectSupport()
+                        onLog("Triggered SandboxAccess detectSupport()")
+                    }
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(brandPurple)
+                    .clipShape(Capsule())
+                }
+            }
+            .padding(12)
+            .background(cardSurface)
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(borderTint, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
             HStack(spacing: 10) {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
@@ -1170,7 +1219,16 @@ private struct BundleDataScannerView: View {
             }
         }
         .onAppear {
+            if !sandboxReady {
+                appState.detectSupport()
+            }
             if !hasScanned && !isScanning {
+                startScan()
+            }
+        }
+        .onChange(of: appState.exploitStatus.isSuccess) { ready in
+            if ready && !isScanning {
+                onLog("Sandbox ready -> auto rescanning bundles & data")
                 startScan()
             }
         }
@@ -1236,33 +1294,53 @@ private struct BundleDataScannerView: View {
         guard !isScanning else { return }
         isScanning = true
         Task.detached(priority: .userInitiated) {
-            let scanned = Self.performScan()
+            let (scanned, summary) = Self.performScan()
             await MainActor.run {
                 items = scanned
+                scanSummaryText = summary
                 hasScanned = true
                 isScanning = false
-                onLog("Bundle scan finished: \(scanned.count) apps")
+                onLog("Bundle scan: \(summary)")
             }
         }
     }
 
-    private static func performScan() -> [ScannedAppBundleItem] {
-        let apiApps = ContainerStore.installedAppsFromAPI(resolveContainers: true, includeUnresolved: true)
+    private static func mergeInstalledApp(_ app: InstalledApp, into byID: inout [String: ScannedAppBundleItem]) {
+        let key = app.bundleID.isEmpty ? app.containerPath : app.bundleID
+        guard !key.isEmpty else { return }
+        let existing = byID[key]
+        let resolvedName = (existing?.name.isEmpty == false && existing?.name != existing?.bundleID)
+            ? existing!.name
+            : app.displayName
+        let resolvedData = !app.containerPath.isEmpty ? app.containerPath : (existing?.dataPath ?? "")
+        byID[key] = ScannedAppBundleItem(
+            id: key,
+            name: resolvedName,
+            bundleID: app.bundleID.isEmpty ? (existing?.bundleID ?? key) : app.bundleID,
+            version: !app.version.isEmpty ? app.version : (existing?.version ?? ""),
+            executable: existing?.executable ?? "",
+            minOS: existing?.minOS ?? "",
+            bundlePath: existing?.bundlePath ?? "",
+            dataPath: resolvedData,
+            isSystem: existing?.isSystem ?? app.bundleID.hasPrefix("com.apple."),
+            icon: app.icon ?? existing?.icon
+        )
+    }
+
+    private static func performScan() -> ([ScannedAppBundleItem], String) {
         var byID: [String: ScannedAppBundleItem] = [:]
-        for app in apiApps {
-            byID[app.bundleID] = ScannedAppBundleItem(
-                id: app.bundleID,
-                name: app.displayName,
-                bundleID: app.bundleID,
-                version: app.version,
-                executable: "",
-                minOS: "",
-                bundlePath: "",
-                dataPath: app.containerPath,
-                isSystem: app.bundleID.hasPrefix("com.apple."),
-                icon: app.icon
-            )
-        }
+
+        let catalogApps = ContainerStore.installedAppsFromCatalog()
+        for app in catalogApps { mergeInstalledApp(app, into: &byID) }
+
+        let apiApps = ContainerStore.installedAppsFromAPI(resolveContainers: true, includeUnresolved: true)
+        for app in apiApps { mergeInstalledApp(app, into: &byID) }
+
+        let mcmApps = ContainerStore.installedAppsFromMCM()
+        for app in mcmApps { mergeInstalledApp(app, into: &byID) }
+
+        let fsApps = ContainerStore.containersFromFilesystem()
+        for app in fsApps { mergeInstalledApp(app, into: &byID) }
 
         let roots: [(path: String, nested: Bool, isSystem: Bool)] = [
             ("/var/containers/Bundle/Application", true, false),
@@ -1270,6 +1348,7 @@ private struct BundleDataScannerView: View {
             ("/System/Applications", false, true)
         ]
 
+        var bundleCount = 0
         let fm = FileManager.default
         for root in roots {
             let handle = ContainerStore.grantContainerAccess(root.path)
@@ -1300,6 +1379,7 @@ private struct BundleDataScannerView: View {
                       let bundleID = plist["CFBundleIdentifier"] as? String, !bundleID.isEmpty else {
                     continue
                 }
+                bundleCount += 1
                 let displayName = (plist["CFBundleDisplayName"] as? String)
                     ?? (plist["CFBundleName"] as? String)
                     ?? (bundlePath as NSString).lastPathComponent.replacingOccurrences(of: ".app", with: "")
@@ -1309,10 +1389,12 @@ private struct BundleDataScannerView: View {
                 let minOS = plist["MinimumOSVersion"] as? String ?? ""
 
                 let existing = byID[bundleID]
-                let dataPath = existing?.dataPath ?? ContainerStore.currentAppContainerPath(bundleID: bundleID) ?? ""
+                let dataPath = (existing?.dataPath.isEmpty == false)
+                    ? existing!.dataPath
+                    : (ContainerStore.currentAppContainerPath(bundleID: bundleID) ?? "")
                 byID[bundleID] = ScannedAppBundleItem(
                     id: bundleID,
-                    name: existing?.name.isEmpty == false ? existing!.name : displayName,
+                    name: (existing?.name.isEmpty == false && existing?.name != bundleID) ? existing!.name : displayName,
                     bundleID: bundleID,
                     version: version.isEmpty ? (existing?.version ?? "") : version,
                     executable: executable,
@@ -1325,9 +1407,11 @@ private struct BundleDataScannerView: View {
             }
         }
 
-        return byID.values.sorted {
+        let sorted = byID.values.sorted {
             $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         }
+        let summary = "total=\(sorted.count) (cat=\(catalogApps.count) api=\(apiApps.count) mcm=\(mcmApps.count) fs=\(fsApps.count) app=\(bundleCount))"
+        return (sorted, summary)
     }
 }
 
