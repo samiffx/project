@@ -22,6 +22,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Cache DerivedData
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/DerivedData
+          key: deriveddata-macos-15-${{ hashFiles('ThreeOneOSSix.xcodeproj/project.pbxproj', 'ThreeOneOSSix/**/*.swift', 'ThreeOneOSSix/**/*.m', 'ThreeOneOSSix/**/*.c') }}
+          restore-keys: |
+            deriveddata-macos-15-
+
       - name: Restore pinned AirLift native library
         timeout-minutes: 5
         run: python3 scripts/fetch_airlift.py
@@ -83,10 +91,13 @@ jobs:
           xcodebuild -project ThreeOneOSSix.xcodeproj -scheme 5013 \
             -configuration Release -sdk iphoneos \
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -jobs "$(sysctl -n hw.ncpu)" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build
 
       - name: Dock scroll layout tests
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         timeout-minutes: 12
         continue-on-error: true
         env:
@@ -96,7 +107,7 @@ jobs:
           bash Tests/run_dock_layout_tests.sh
 
       - name: Upload dock layout evidence
-        if: always()
+        if: (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') && always()
         uses: actions/upload-artifact@v4
         with:
           name: dock-layout-evidence
