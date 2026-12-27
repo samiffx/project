@@ -18,7 +18,6 @@ struct ThreeOneOSSixApp: App {
     @State private var showSharedDuplicate = false
     @State private var sharedDuplicateName = ""
     @State private var sharedDuplicateChoice: Int?
-    @State private var updateOffer: AppUpdateChecker.Offer?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -35,26 +34,6 @@ struct ThreeOneOSSixApp: App {
 
     private var language: AppLanguage {
         AppLanguage(rawValue: languageCode) ?? .english
-    }
-
-    private func checkForUpdate() {
-        Task {
-            guard let offer = await AppUpdateChecker.check() else { return }
-            await MainActor.run {
-                if updateOffer == nil { updateOffer = offer }
-            }
-        }
-    }
-
-    /// Foreground-switch variant: 30-minute throttle lives in the checker
-    /// (persisted), so repeated quick app switches cost nothing.
-    private func checkForUpdateThrottled() {
-        Task {
-            guard let offer = await AppUpdateChecker.throttledForegroundCheck() else { return }
-            await MainActor.run {
-                if updateOffer == nil { updateOffer = offer }
-            }
-        }
     }
 
     var body: some Scene {
@@ -81,7 +60,6 @@ struct ThreeOneOSSixApp: App {
                             showOnboarding = false
                         }
                         appState.detectSupport()
-                        checkForUpdate()
                     }
                     .environmentObject(themeManager)
                     .environment(\.appTheme, themeManager.palette)
@@ -123,34 +101,10 @@ struct ThreeOneOSSixApp: App {
                     .environment(\.appTheme, themeManager.palette)
                     .environment(\.appLanguage, language)
             }
-            .background {
-                Color.clear
-                    .sheet(item: $updateOffer) { offer in
-                        AppUpdateOfferSheet(
-                            currentVersion: AppUpdateChecker.currentVersion,
-                            remoteVersion: offer.version,
-                            onDownload: {
-                                updateOffer = nil
-                                UIApplication.shared.open(offer.url)
-                            },
-                            onDismissForever: {
-                                AppUpdateChecker.dismiss(version: offer.version)
-                                updateOffer = nil
-                            },
-                            onClose: {
-                                updateOffer = nil
-                            }
-                        )
-                        .environment(\.appTheme, themeManager.palette)
-                        .environment(\.appLanguage, language)
-                        .environment(\.locale, language.locale)
-                    }
-            }
             .onAppear {
                 AppNoticeCenter.shared.bind(themeManager: themeManager)
                 if !showOnboarding {
                     appState.detectSupport()
-                    checkForUpdate()
                 }
                 migrationTaskCenter.refreshPendingResumes()
                 Self.sweepSystemInbox()
@@ -164,11 +118,6 @@ struct ThreeOneOSSixApp: App {
                 }
                 guard !showOnboarding else { return }
                 appState.detectSupport()
-                // 3.2.4: also probe for updates on foreground switches —
-                // the cold-start check alone misses releases published
-                // while the app idles in the background. Throttled to one
-                // probe per 30 minutes; failures stay silent here.
-                checkForUpdateThrottled()
             }
             .alert(language.text("shared.duplicate_title"), isPresented: $showSharedDuplicate) {
                 Button(language.text("shared.replace"), role: .destructive) { sharedDuplicateChoice = 1 }
