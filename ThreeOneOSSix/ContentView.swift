@@ -407,87 +407,9 @@ struct ContentView: View {
     }
 
     private func resolvedTargetPaths(for patch: RemotePatchItem) -> [String] {
-        [patch.targetPath1, patch.targetPath2]
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && $0.hasPrefix("/") }
-            .map { URL(fileURLWithPath: $0).standardizedFileURL.path }
-    }
-
-    private func resolvedTargetURLs(for patch: RemotePatchItem) -> [URL] {
-        resolvedTargetPaths(for: patch).map { URL(fileURLWithPath: $0) }
-    }
-
-    private func applyPatchFile(_ fileURL: URL, for patch: RemotePatchItem) throws {
         let fm = FileManager.default
-        let targets = resolvedTargetURLs(for: patch)
-        var replacedCount = 0
+        let ownDocsURL = fm.urls(for: .documentDirectory, in: .userDomainMask).first
+        let trimmedBundleID = patch.bundleId.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        for targetURL in targets where fm.fileExists(atPath: targetURL.path) {
-            _ = try FileReplacementService.replace(target: targetURL, with: fileURL, fileManager: fm)
-            replacedCount += 1
-        }
-
-        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let safeBundle = patch.bundleId.isEmpty ? "default" : patch.bundleId
-        let stagedDir = docs
-            .appendingPathComponent("YumiFovCache/staged/\(safeBundle)", isDirectory: true)
-        try fm.createDirectory(at: stagedDir, withIntermediateDirectories: true)
-
-        let stagedName = targets.first?.lastPathComponent ?? fileURL.lastPathComponent
-        let stagedURL = stagedDir.appendingPathComponent(stagedName)
-        if fm.fileExists(atPath: stagedURL.path) {
-            try fm.removeItem(at: stagedURL)
-        }
-        try fm.copyItem(at: fileURL, to: stagedURL)
-
-        if !targets.isEmpty && replacedCount == 0 {
-            statusBanner = "Target file not found on device; staged \(patch.name) locally."
-        } else if replacedCount > 0 {
-            statusBanner = "Replaced \(replacedCount) target file(s) for \(patch.name)."
-        }
-    }
-
-    private func restorePatch(for patch: RemotePatchItem) {
-        let fm = FileManager.default
-        let targetPaths = Set(resolvedTargetPaths(for: patch))
-        let backupCenter = BackupCenter.shared
-        let allRecords = backupCenter.records()
-
-        var restoredCount = 0
-        var restoreErrors: [String] = []
-
-        for path in targetPaths {
-            let matching = allRecords.filter {
-                URL(fileURLWithPath: $0.targetPath).standardizedFileURL.path == path
-            }
-            let candidate = matching
-                .filter { $0.kind == .original }
-                .sorted { $0.createdAt < $1.createdAt }
-                .first
-                ?? matching.sorted { $0.createdAt > $1.createdAt }.first
-
-            if let record = candidate {
-                do {
-                    try backupCenter.restore(record)
-                    restoredCount += 1
-                } catch {
-                    restoreErrors.append("\(URL(fileURLWithPath: path).lastPathComponent): \(error.localizedDescription)")
-                }
-            }
-        }
-
-        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let safeBundle = patch.bundleId.isEmpty ? "default" : patch.bundleId
-        let stagedDir = docs
-            .appendingPathComponent("YumiFovCache/staged/\(safeBundle)", isDirectory: true)
-        try? fm.removeItem(at: stagedDir)
-
-        if !restoreErrors.isEmpty {
-            statusBanner = "Restore partial/failed for \(patch.name): \(restoreErrors.joined(separator: "; "))"
-        } else if restoredCount > 0 {
-            statusBanner = "Restored \(restoredCount) target file(s) from BackupCenter."
-        } else {
-            statusBanner = "Restored \(patch.name) (staged cache cleared)."
-        }
-    }
-}
+        let containerRootPath: String? = {
+            guard !
