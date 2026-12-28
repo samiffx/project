@@ -472,22 +472,11 @@ struct ContentView: View {
     private var borderTint: Color { savedThemeColor.opacity(0.24) }
 
     private var telegramChatURL: URL {
-        let raw = syncService.catalog?.appSettings.channelUrl ?? "https://t.me/IOS_NAHID"
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.lowercased().hasPrefix("http") {
-            return URL(string: trimmed) ?? URL(string: "https://t.me/IOS_NAHID")!
-        }
-        let handle = trimmed.replacingOccurrences(of: "@", with: "")
-        return URL(string: "https://t.me/\(handle)") ?? URL(string: "https://t.me/IOS_NAHID")!
+        URL(string: "https://t.me/samiffz")!
     }
 
     private var telegramHandleText: String {
-        let handle = syncService.catalog?.appSettings.channelHandle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !handle.isEmpty {
-            return handle.hasPrefix("@") ? handle : "@\(handle)"
-        }
-        let last = telegramChatURL.lastPathComponent
-        return last.isEmpty ? "@IOS_NAHID" : "@\(last)"
+        "@samiffz"
     }
 
     private var currentBuildNumber: Int {
@@ -1685,6 +1674,9 @@ struct ContentView: View {
     }
 
     private func resolveBrandLogo() -> UIImage? {
+        if let samiffz = UIImage(named: "samiffz") {
+            return samiffz
+        }
         if let custom = UIImage(named: "FluoriteLogo") {
             return custom
         }
