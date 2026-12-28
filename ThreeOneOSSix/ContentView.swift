@@ -1,6 +1,9 @@
 import SwiftUI
+import UIKit
 import Foundation
 import CryptoKit
+
+// MARK: - Remote Catalog Models
 
 struct RemoteAppSettings: Codable, Equatable {
     let appName: String
@@ -148,7 +151,7 @@ final class CatalogSyncService: ObservableObject {
             }
 
             var request = URLRequest(url: url)
-            request.cachePolicy = URLRequest.CachePolicy.reloadIgnoringLocalCacheData
+            request.cachePolicy = .reloadIgnoringLocalCacheData
             request.timeoutInterval = 20
 
             let (data, response) = try await URLSession.shared.data(for: request)
@@ -158,7 +161,7 @@ final class CatalogSyncService: ObservableObject {
 
             let decoded = try JSONDecoder().decode(RemoteCatalogResponse.self, from: data)
             self.catalog = decoded
-            try? data.write(to: manifestCacheURL, options: Data.WritingOptions.atomic)
+            try? data.write(to: manifestCacheURL, options: .atomic)
 
             if downloadPatches && !decoded.servicePaused {
                 for item in decoded.patches {
@@ -197,7 +200,7 @@ final class CatalogSyncService: ObservableObject {
         }
 
         var request = URLRequest(url: url)
-        request.cachePolicy = URLRequest.CachePolicy.reloadIgnoringLocalCacheData
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 30
 
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -213,7 +216,7 @@ final class CatalogSyncService: ObservableObject {
             }
         }
 
-        try data.write(to: destination, options: Data.WritingOptions.atomic)
+        try data.write(to: destination, options: .atomic)
         return destination
     }
 
@@ -258,414 +261,51 @@ final class CatalogSyncService: ObservableObject {
     }
 }
 
-private enum YumiVioletPalette {
-    static let voidStart = Color(red: 0.05, green: 0.03, blue: 0.11)
-    static let voidEnd = Color(red: 0.12, green: 0.05, blue: 0.24)
-    static let cardFill = Color(red: 0.11, green: 0.07, blue: 0.20).opacity(0.88)
-    static let chromeLavender = Color(red: 0.78, green: 0.72, blue: 0.99)
-    static let neonViolet = Color(red: 0.58, green: 0.34, blue: 0.98)
+// MARK: - Fluorite UI Models
+
+struct FluoriteModuleItem: Identifiable {
+    let id = UUID()
+    let title: String
+    let subtitle: String
+    let badge: String
+    let icon: String
+    let isLocked: Bool
+}
+
+enum FluoriteCategory: String, CaseIterable, Identifiable {
+    case aim = "Aim"
+    case antenna = "Antenna"
+    case skins = "Skins"
+    case menu = "Menu"
+    case tweak = "Tweak"
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .aim: return "scope"
+        case .antenna: return "antenna.radiowaves.left.and.right"
+        case .skins: return "tshirt"
+        case .menu: return "sparkles"
+        case .tweak: return "slider.horizontal.3"
+        }
+    }
+}
+
+struct FluoriteGameProfile: Identifiable {
+    let id = UUID()
+    let name: String
+    let bundleID: String
+    let statusText: String
+    let totalModules: Int
+    let modules: [FluoriteCategory: [FluoriteModuleItem]]
 }
 
 struct ContentView: View {
     @StateObject private var syncService = CatalogSyncService.shared
-    @State private var enabledPatchIDs: Set<String> = []
-    @State private var statusBanner: String = ""
 
-    private var currentBuildNumber: Int {
-        let raw = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
-        return Int(raw) ?? 1
-    }
-
-    private var appSettings: RemoteAppSettings? {
-        syncService.catalog?.appSettings
-    }
-
-    var body: some View {
-        ZStack {
-            LinearGradient(
-                colors: [YumiVioletPalette.voidStart, YumiVioletPalette.voidEnd],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
-
-            VStack(spacing: 0) {
-                headerBar
-
-                ScrollView(showsIndicators: false) {
-                    VStack(spacing: 14) {
-                        policyBannerIfNeeded
-                        patchesSection
-                        if !statusBanner.isEmpty {
-                            statusCard
-                        }
-                        if let err = syncService.lastSyncError {
-                            errorCard(err)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .padding(.bottom, 24)
-                }
-
-                footerBar
-            }
-        }
-        .preferredColorScheme(.dark)
-        .task {
-            await syncService.syncCatalog(downloadPatches: true)
-        }
-    }
-
-    private var headerBar: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(appSettings?.channelHandle ?? "@samiffx")
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(YumiVioletPalette.chromeLavender)
-                Text(appSettings?.appName ?? "Yumi Fov")
-                    .font(.title2.bold())
-                    .foregroundColor(.white)
-            }
-
-            Spacer()
-
-            Button {
-                Task { await syncService.syncCatalog(downloadPatches: true) }
-            } label: {
-                ZStack {
-                    Circle()
-                        .fill(YumiVioletPalette.cardFill)
-                        .frame(width: 40, height: 40)
-                        .overlay(
-                            Circle()
-                                .stroke(YumiVioletPalette.chromeLavender.opacity(0.45), lineWidth: 1)
-                        )
-                    if syncService.isSyncing {
-                        ProgressView()
-                            .tint(YumiVioletPalette.chromeLavender)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                            .foregroundColor(YumiVioletPalette.chromeLavender)
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
-        .padding(.bottom, 8)
-    }
-
-    @ViewBuilder
-    private var policyBannerIfNeeded: some View {
-        if let catalog = syncService.catalog {
-            if catalog.servicePaused {
-                infoCard(
-                    title: "SERVICE PAUSED",
-                    message: "IPA service is currently paused from Yumi Fov Dash.",
-                    tint: .orange
-                )
-            } else if !syncService.isBuildAllowed(currentBuild: currentBuildNumber) {
-                infoCard(
-                    title: "BUILD OUTDATED",
-                    message: "Build \(currentBuildNumber) is below minimum allowed (\(catalog.buildPolicy.minBuild)).",
-                    tint: .red
-                )
-            }
-        }
-    }
-
-    private var patchesSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("REMOTE PATCHES")
-                .font(.caption.weight(.bold))
-                .tracking(1.1)
-                .foregroundColor(YumiVioletPalette.chromeLavender.opacity(0.85))
-
-            if let patches = syncService.catalog?.patches, !patches.isEmpty {
-                ForEach(patches) { patch in
-                    patchRowCard(patch)
-                }
-            } else {
-                infoCard(
-                    title: "NO PATCHES",
-                    message: "No active patches available.",
-                    tint: YumiVioletPalette.chromeLavender
-                )
-            }
-        }
-    }
-
-    private func patchRowCard(_ patch: RemotePatchItem) -> some View {
-        let isOn = enabledPatchIDs.contains(patch.id)
-        let isPaused = syncService.catalog?.servicePaused == true
-
-        return HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text(patch.name)
-                        .font(.headline)
-                        .foregroundColor(.white)
-                    Text(patch.statusText)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundColor(YumiVioletPalette.chromeLavender)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(YumiVioletPalette.neonViolet.opacity(0.28))
-                        .clipShape(Capsule())
-                }
-                Text("\(patch.game) • v\(patch.version)")
-                    .font(.caption)
-                    .foregroundColor(.white.opacity(0.68))
-            }
-
-            Spacer()
-
-            Toggle("", isOn: bindingForPatch(patch))
-                .labelsHidden()
-                .tint(YumiVioletPalette.neonViolet)
-                .disabled(isPaused)
-        }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(YumiVioletPalette.cardFill)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(
-                            isOn
-                                ? YumiVioletPalette.chromeLavender.opacity(0.85)
-                                : Color.white.opacity(0.10),
-                            lineWidth: isOn ? 1.4 : 1
-                        )
-                )
-        )
-        .shadow(
-            color: isOn ? YumiVioletPalette.neonViolet.opacity(0.35) : .clear,
-            radius: 12,
-            y: 4
-        )
-    }
-
-    private var statusCard: some View {
-        infoCard(
-            title: "STATUS",
-            message: statusBanner,
-            tint: YumiVioletPalette.chromeLavender
-        )
-    }
-
-    private func errorCard(_ err: String) -> some View {
-        infoCard(
-            title: "SYNC ERROR",
-            message: err,
-            tint: Color(red: 1.0, green: 0.42, blue: 0.45)
-        )
-    }
-
-    private func infoCard(title: String, message: String, tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.caption2.weight(.bold))
-                .tracking(1)
-                .foregroundColor(tint)
-            Text(message)
-                .font(.footnote)
-                .foregroundColor(.white.opacity(0.9))
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(YumiVioletPalette.cardFill)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(tint.opacity(0.35), lineWidth: 1)
-                )
-        )
-    }
-
-    private var footerBar: some View {
-        Text(appSettings?.footerText ?? "Yumi Fov • READY")
-            .font(.caption2.weight(.medium))
-            .foregroundColor(YumiVioletPalette.chromeLavender.opacity(0.8))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
-            .background(YumiVioletPalette.voidStart.opacity(0.9))
-    }
-
-    private func bindingForPatch(_ patch: RemotePatchItem) -> Binding<Bool> {
-        Binding(
-            get: { enabledPatchIDs.contains(patch.id) },
-            set: { isOn in
-                Task { await handleToggle(patch: patch, enable: isOn) }
-            }
-        )
-    }
-
-    private func handleToggle(patch: RemotePatchItem, enable: Bool) async {
-        if enable {
-            do {
-                let fileURL: URL
-                if let existing = syncService.localPatchURL(for: patch.id) {
-                    fileURL = existing
-                } else {
-                    fileURL = try await syncService.downloadAndVerify(patch: patch)
-                }
-                try applyPatchFile(fileURL, for: patch)
-                enabledPatchIDs.insert(patch.id)
-                if statusBanner.isEmpty || statusBanner.hasPrefix("Restored") {
-                    statusBanner = "Applied \(patch.name) from verified cache."
-                }
-            } catch {
-                enabledPatchIDs.remove(patch.id)
-                statusBanner = "Failed to apply \(patch.name): \(error.localizedDescription)"
-            }
-        } else {
-            restorePatch(for: patch)
-            enabledPatchIDs.remove(patch.id)
-        }
-    }
-
-    private func resolvedTargetPaths(for patch: RemotePatchItem) -> [String] {
-        let fm = FileManager.default
-        let ownDocsURL = fm.urls(for: .documentDirectory, in: .userDomainMask).first
-        let trimmedBundleID = patch.bundleId.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let containerRootPath: String? = {
-            guard !trimmedBundleID.isEmpty else { return nil }
-            return ContainerStore.resolveAppContainerPath(bundleID: trimmedBundleID)
-        }()
-
-        let rawTargets = [patch.targetPath1, patch.targetPath2]
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-
-        var resolved: [String] = []
-        for raw in rawTargets {
-            if raw.hasPrefix("/") {
-                resolved.append(URL(fileURLWithPath: raw).standardizedFileURL.path)
-                continue
-            }
-
-            let normalized = raw.replacingOccurrences(of: "\\", with: "/")
-            let lower = normalized.lowercased()
-
-            if let containerRootPath {
-                if lower.hasPrefix("documents/") {
-                    let relative = String(normalized.dropFirst("documents/".count))
-                    let url = URL(fileURLWithPath: containerRootPath, isDirectory: true)
-                        .appendingPathComponent("Documents", isDirectory: true)
-                        .appendingPathComponent(relative)
-                    resolved.append(url.standardizedFileURL.path)
-                    continue
-                } else {
-                    let url = URL(fileURLWithPath: containerRootPath, isDirectory: true)
-                        .appendingPathComponent(normalized)
-                    resolved.append(url.standardizedFileURL.path)
-                    continue
-                }
-            }
-
-            if lower.hasPrefix("documents/"), let ownDocsURL {
-                let relative = String(normalized.dropFirst("documents/".count))
-                let url = ownDocsURL.appendingPathComponent(relative)
-                resolved.append(url.standardizedFileURL.path)
-            }
-        }
-
-        var unique: [String] = []
-        var seen = Set<String>()
-        for path in resolved where seen.insert(path).inserted {
-            unique.append(path)
-        }
-        return unique
-    }
-
-    private func resolvedTargetURLs(for patch: RemotePatchItem) -> [URL] {
-        resolvedTargetPaths(for: patch).map { URL(fileURLWithPath: $0) }
-    }
-
-    private func applyPatchFile(_ fileURL: URL, for patch: RemotePatchItem) throws {
-        let fm = FileManager.default
-        let targets = resolvedTargetURLs(for: patch)
-        var replacedCount = 0
-        var replaceErrors: [String] = []
-
-        for targetURL in targets where fm.fileExists(atPath: targetURL.path) {
-            do {
-                _ = try FileReplacementService.replace(target: targetURL, with: fileURL, fileManager: fm)
-                replacedCount += 1
-            } catch {
-                replaceErrors.append("\(targetURL.lastPathComponent): \(error.localizedDescription)")
-            }
-        }
-
-        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let safeBundle = patch.bundleId.isEmpty ? "default" : patch.bundleId
-        let stagedDir = docs
-            .appendingPathComponent("YumiFovCache/staged/\(safeBundle)", isDirectory: true)
-        try fm.createDirectory(at: stagedDir, withIntermediateDirectories: true)
-
-        let stagedName = targets.first?.lastPathComponent ?? fileURL.lastPathComponent
-        let stagedURL = stagedDir.appendingPathComponent(stagedName)
-        if fm.fileExists(atPath: stagedURL.path) {
-            try fm.removeItem(at: stagedURL)
-        }
-        try fm.copyItem(at: fileURL, to: stagedURL)
-
-        if !replaceErrors.isEmpty {
-            statusBanner = "Staged \(patch.name); replace failed: \(replaceErrors.joined(separator: "; "))"
-        } else if replacedCount > 0 {
-            statusBanner = "Replaced \(replacedCount) target file(s) for \(patch.name)."
-        } else if !targets.isEmpty {
-            statusBanner = "Target file not found on device; staged \(patch.name) locally."
-        } else {
-            statusBanner = "Staged \(patch.name) locally (no target path configured)."
-        }
-    }
-
-    private func restorePatch(for patch: RemotePatchItem) {
-        let fm = FileManager.default
-        let targetPaths = Set(resolvedTargetPaths(for: patch))
-        let backupCenter = BackupCenter.shared
-        let allRecords = backupCenter.records()
-
-        var restoredCount = 0
-        var restoreErrors: [String] = []
-
-        for path in targetPaths {
-            let matching = allRecords.filter {
-                URL(fileURLWithPath: $0.targetPath).standardizedFileURL.path == path
-            }
-            let candidate = matching
-                .filter { $0.kind == .original }
-                .sorted { $0.createdAt < $1.createdAt }
-                .first
-                ?? matching.sorted { $0.createdAt > $1.createdAt }.first
-
-            if let record = candidate {
-                do {
-                    try backupCenter.restore(record)
-                    restoredCount += 1
-                } catch {
-                    restoreErrors.append("\(URL(fileURLWithPath: path).lastPathComponent): \(error.localizedDescription)")
-                }
-            }
-        }
-
-        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let safeBundle = patch.bundleId.isEmpty ? "default" : patch.bundleId
-        let stagedDir = docs
-            .appendingPathComponent("YumiFovCache/staged/\(safeBundle)", isDirectory: true)
-        try? fm.removeItem(at: stagedDir)
-
-        if !restoreErrors.isEmpty {
-            statusBanner = "Restore partial/failed for \(patch.name): \(restoreErrors.joined(separator: "; "))"
-        } else if restoredCount > 0 {
-            statusBanner = "Restored \(restoredCount) target file(s) from BackupCenter."
-        } else {
-            statusBanner = "Restored \(patch.name) (staged cache cleared)."
-        }
-    }
-}
+    @State private var licenseKey = ""
+    @State private var isAuthenticating = false
+    @State private var isAuthenticated = false
+    @State private var selectedGame: FluoriteGameProfile?
+    @State private var selectedTab: FluoriteCategory = .aim
+    @State private var active
