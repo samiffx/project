@@ -300,6 +300,56 @@ struct FluoriteGameProfile: Identifiable {
     let modules: [FluoriteCategory: [FluoriteModuleItem]]
 }
 
+// MARK: - Premium Motion Modifiers
+
+private struct StaggeredFadeCardModifier: ViewModifier {
+    let index: Int
+    @State private var appeared = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(appeared ? 1 : 0)
+            .offset(y: appeared ? 0 : 14)
+            .scaleEffect(appeared ? 1 : 0.985)
+            .onAppear {
+                let delay = min(Double(index) * 0.035, 0.35)
+                withAnimation(.spring(response: 0.44, dampingFraction: 0.82).delay(delay)) {
+                    appeared = true
+                }
+            }
+    }
+}
+
+private struct ActivePulseGlowModifier: ViewModifier {
+    let isActive: Bool
+    let tint: Color
+    @State private var pulse = false
+
+    func body(content: Content) -> some View {
+        content
+            .shadow(
+                color: isActive ? tint.opacity(pulse ? 0.30 : 0.14) : Color.black.opacity(0.03),
+                radius: isActive ? (pulse ? 14 : 8) : 8,
+                y: isActive ? 6 : 3
+            )
+            .onAppear {
+                guard isActive else { return }
+                withAnimation(.easeInOut(duration: 1.5).repeatForever(autoreverses: true)) {
+                    pulse = true
+                }
+            }
+            .onChange(of: isActive) { active in
+                if active {
+                    withAnimation(.easeInOut(duration: 1.5).repeatForever(autoreverses: true)) {
+                        pulse = true
+                    }
+                } else {
+                    pulse = false
+                }
+            }
+    }
+}
+
 struct ContentView: View {
     @StateObject private var syncService = CatalogSyncService.shared
 
@@ -326,60 +376,58 @@ struct ContentView: View {
         return Int(raw) ?? 1
     }
 
+    private static let sharedFreeFireModules: [FluoriteCategory: [FluoriteModuleItem]] = [
+        .aim: [
+            .init(title: "Aim Head", subtitle: "Tap to inject Module", badge: "SAFE", icon: "scope", isLocked: false),
+            .init(title: "Aim Neck", subtitle: "Tap to inject Module", badge: "SAFE", icon: "target", isLocked: false),
+            .init(title: "Aim Drag", subtitle: "Tap to inject Module", badge: "SAFE", icon: "arrow.up.right.circle", isLocked: false),
+            .init(title: "Aim Body", subtitle: "Tap to inject Module", badge: "SAFE", icon: "viewfinder", isLocked: false),
+            .init(title: "Aim lock", subtitle: "Tap to inject Module", badge: "SAFE", icon: "lock.circle", isLocked: false),
+            .init(title: "Aim ps Brazil", subtitle: "Tap to inject Module", badge: "SAFE", icon: "dot.scope", isLocked: false),
+            .init(title: "Aim Hs Brazil", subtitle: "Tap to inject Module", badge: "SAFE", icon: "diamond", isLocked: false),
+            .init(title: "Aim VX Brazil", subtitle: "Tap to inject Module", badge: "SAFE", icon: "waveform", isLocked: false)
+        ],
+        .antenna: [
+            .init(title: "Aim Head Antenna", subtitle: "Tap to inject Module", badge: "SAFE", icon: "antenna.radiowaves.left.and.right", isLocked: false),
+            .init(title: "Aim Neck Antenna", subtitle: "Tap to inject Module", badge: "SAFE", icon: "dot.radiowaves.left.and.right", isLocked: false),
+            .init(title: "Aim Drag Antenna", subtitle: "Tap to inject Module", badge: "SAFE", icon: "wave.3.right", isLocked: false),
+            .init(title: "Aim Body Antenna", subtitle: "Tap to inject Module", badge: "SAFE", icon: "circle.dotted", isLocked: false),
+            .init(title: "Aim body V1 antenna", subtitle: "Tap to inject Module", badge: "SAFE", icon: "scope", isLocked: false),
+            .init(title: "Aim HS antenna", subtitle: "Tap to inject Module", badge: "SAFE", icon: "antenna.radiowaves.left.and.right", isLocked: false),
+            .init(title: "Aim X Brazil antenna", subtitle: "Tap to inject Module", badge: "SAFE", icon: "sparkles", isLocked: false),
+            .init(title: "Aim V1 antenna", subtitle: "Tap to inject Module", badge: "SAFE", icon: "bolt.horizontal", isLocked: false)
+        ],
+        .skins: [
+            .init(title: "Skin 1", subtitle: "Use Awakened Alok", badge: "SAFE", icon: "tshirt", isLocked: false),
+            .init(title: "Skin 2", subtitle: "Use Awakened Alok", badge: "SAFE", icon: "jacket", isLocked: false),
+            .init(title: "Skin 3", subtitle: "Use Awakened Alok", badge: "SAFE", icon: "person.crop.rectangle", isLocked: false),
+            .init(title: "Skin 4", subtitle: "Use Awakened Alok", badge: "SAFE", icon: "tshirt.fill", isLocked: false),
+            .init(title: "Skin 5", subtitle: "Use Awakened Alok", badge: "SAFE", icon: "sparkles", isLocked: false),
+            .init(title: "Mickey", subtitle: "Use Awakened Alok", badge: "SAFE", icon: "seal", isLocked: false),
+            .init(title: "Golden s1", subtitle: "Use Awakened Alok", badge: "SAFE", icon: "crown", isLocked: false)
+        ],
+        .menu: [
+            .init(title: "Menu", subtitle: "Require Patch from Panel", badge: "PATCH", icon: "crown", isLocked: false)
+        ],
+        .tweak: [
+            .init(title: "Local Config", subtitle: "Locked", badge: "LOCKED", icon: "lock.fill", isLocked: true)
+        ]
+    ]
+
     private let games: [FluoriteGameProfile] = [
         FluoriteGameProfile(
             name: "Free Fire",
             bundleID: "com.dts.freefireth",
             statusText: "Unsafe · 27 Modules",
             totalModules: 27,
-            modules: [
-                .aim: [
-                    .init(title: "Aim Head", subtitle: "Tap to inject Module", badge: "SAFE", icon: "scope", isLocked: false),
-                    .init(title: "Aim Neck", subtitle: "Tap to inject Module", badge: "SAFE", icon: "target", isLocked: false),
-                    .init(title: "Aim Drag", subtitle: "Tap to inject Module", badge: "SAFE", icon: "arrow.up.right.circle", isLocked: false),
-                    .init(title: "Aim Body", subtitle: "Tap to inject Module", badge: "SAFE", icon: "viewfinder", isLocked: false),
-                    .init(title: "Aim Hs Brazil", subtitle: "Tap to inject Module", badge: "SAFE", icon: "diamond", isLocked: false),
-                    .init(title: "Aim ps Brazil", subtitle: "Tap to inject Module", badge: "SAFE", icon: "dot.scope", isLocked: false),
-                    .init(title: "Aim lock", subtitle: "Tap to inject Module", badge: "SAFE", icon: "lock.circle", isLocked: false),
-                    .init(title: "Aim VX Brazil", subtitle: "Tap to inject Module", badge: "SAFE", icon: "waveform", isLocked: false)
-                ],
-                .antenna: [
-                    .init(title: "Aim Head Antenna", subtitle: "Tap to inject Module", badge: "SAFE", icon: "antenna.radiowaves.left.and.right", isLocked: false),
-                    .init(title: "Aim Neck Antenna", subtitle: "Tap to inject Module", badge: "SAFE", icon: "dot.radiowaves.left.and.right", isLocked: false),
-                    .init(title: "Aim Drag Antenna", subtitle: "Tap to inject Module", badge: "SAFE", icon: "wave.3.right", isLocked: false),
-                    .init(title: "Aim Body Antenna", subtitle: "Tap to inject Module", badge: "SAFE", icon: "circle.dotted", isLocked: false),
-                    .init(title: "Aim body V1 antenna", subtitle: "Tap to inject Module", badge: "SAFE", icon: "scope", isLocked: false),
-                    .init(title: "Aim HS antenna", subtitle: "Tap to inject Module", badge: "SAFE", icon: "antenna.radiowaves.left.and.right", isLocked: false),
-                    .init(title: "Aim X Brazil antenna", subtitle: "Tap to inject Module", badge: "SAFE", icon: "sparkles", isLocked: false),
-                    .init(title: "Aim V1 antenna", subtitle: "Tap to inject Module", badge: "SAFE", icon: "bolt.horizontal", isLocked: false)
-                ],
-                .skins: [
-                    .init(title: "Skin 1", subtitle: "Use Awakened Alok", badge: "SAFE", icon: "tshirt", isLocked: false),
-                    .init(title: "Skin 2", subtitle: "Use Awakened Alok", badge: "SAFE", icon: "jacket", isLocked: false),
-                    .init(title: "Skin 3", subtitle: "Use Awakened Alok", badge: "SAFE", icon: "person.crop.rectangle", isLocked: false),
-                    .init(title: "Skin 4", subtitle: "Use Awakened Alok", badge: "SAFE", icon: "tshirt.fill", isLocked: false),
-                    .init(title: "Skin 5", subtitle: "Use Awakened Alok", badge: "SAFE", icon: "sparkles", isLocked: false),
-                    .init(title: "Mickey", subtitle: "Use Awakened Alok", badge: "SAFE", icon: "seal", isLocked: false),
-                    .init(title: "Golden s1", subtitle: "Use Awakened Alok", badge: "SAFE", icon: "crown", isLocked: false)
-                ],
-                .menu: [
-                    .init(title: "Menu", subtitle: "Require Patch from Panel", badge: "PATCH", icon: "crown", isLocked: false)
-                ],
-                .tweak: [
-                    .init(title: "Local Config", subtitle: "Locked", badge: "LOCKED", icon: "lock.fill", isLocked: true)
-                ]
-            ]
+            modules: sharedFreeFireModules
         ),
         FluoriteGameProfile(
             name: "Free Fire Max",
             bundleID: "com.dts.freefiremax",
-            statusText: "Unsafe · 3 Modules",
-            totalModules: 3,
-            modules: [
-                .skins: [
-                    .init(title: "Skin 3", subtitle: "Use Awakened Alok", badge: "SAFE", icon: "tshirt", isLocked: false)
-                ]
-            ]
+            statusText: "Unsafe · 27 Modules",
+            totalModules: 27,
+            modules: sharedFreeFireModules
         )
     ]
 
@@ -390,13 +438,16 @@ struct ContentView: View {
 
             if !isAuthenticated {
                 authScreen
-                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
             } else if let game = selectedGame {
                 modulePanelScreen(game: game)
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                    .transition(.asymmetric(
+                        insertion: .move(edge: .trailing).combined(with: .opacity),
+                        removal: .move(edge: .leading).combined(with: .opacity)
+                    ))
             } else {
                 gamePickerScreen
-                    .transition(.opacity)
+                    .transition(.opacity.combined(with: .scale(scale: 0.985)))
             }
 
             if let toastMessage {
@@ -407,9 +458,9 @@ struct ContentView: View {
             }
         }
         .preferredColorScheme(.light)
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: isAuthenticated)
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: selectedGame?.id)
-        .animation(.easeInOut(duration: 0.22), value: toastMessage)
+        .animation(.spring(response: 0.42, dampingFraction: 0.84), value: isAuthenticated)
+        .animation(.spring(response: 0.42, dampingFraction: 0.84), value: selectedGame?.id)
+        .animation(.spring(response: 0.34, dampingFraction: 0.82), value: toastMessage)
         .task {
             await syncService.syncCatalog(downloadPatches: true)
             if let err = syncService.lastSyncError {
@@ -463,7 +514,10 @@ struct ContentView: View {
 
                     Button("Paste") {
                         if let copied = UIPasteboard.general.string, !copied.isEmpty {
-                            licenseKey = copied.trimmingCharacters(in: .whitespacesAndNewlines)
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                licenseKey = copied.trimmingCharacters(in: .whitespacesAndNewlines)
+                            }
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             showToast("Key Pasted")
                         }
                     }
@@ -493,9 +547,16 @@ struct ContentView: View {
                         )
                         .opacity(isAuthenticating ? 0.55 : 1.0)
 
-                        Text(isAuthenticating ? "AUTHENTICATING..." : "Authenticate")
-                            .font(.headline)
-                            .foregroundStyle(.white)
+                        HStack(spacing: 8) {
+                            if isAuthenticating {
+                                ProgressView()
+                                    .tint(.white)
+                                    .scaleEffect(0.85)
+                            }
+                            Text(isAuthenticating ? "AUTHENTICATING..." : "Authenticate")
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                        }
                     }
                     .frame(height: 52)
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -515,6 +576,7 @@ struct ContentView: View {
             Spacer()
             Spacer()
         }
+        .modifier(StaggeredFadeCardModifier(index: 0))
     }
 
     private var gamePickerScreen: some View {
@@ -525,6 +587,8 @@ struct ContentView: View {
                         Text(mainNavTab == 0 ? "Pick Your Game" : (mainNavTab == 1 ? "Logs" : "Settings"))
                             .font(.system(size: 32, weight: .bold))
                             .foregroundStyle(inkDark)
+                            .id(mainNavTab)
+                            .transition(.opacity.combined(with: .offset(y: 6)))
 
                         Spacer()
 
@@ -566,102 +630,113 @@ struct ContentView: View {
                         }
                     }
 
-                    if mainNavTab == 0 {
-                        Text("Select the target application to begin your session.")
-                            .font(.subheadline)
-                            .foregroundStyle(inkMuted)
+                    Group {
+                        if mainNavTab == 0 {
+                            VStack(alignment: .leading, spacing: 16) {
+                                Text("Select the target application to begin your session.")
+                                    .font(.subheadline)
+                                    .foregroundStyle(inkMuted)
 
-                        HStack(spacing: 10) {
-                            Image(systemName: "megaphone.fill")
-                                .foregroundStyle(brandPurple)
-                            Text(syncService.catalog?.appSettings.footerText ?? "Fluorite External Is Best")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(inkDark)
-                            Spacer()
-                        }
-                        .padding(14)
-                        .background(Color(red: 0.94, green: 0.91, blue: 0.99).opacity(0.92))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .stroke(borderTint, lineWidth: 1)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-
-                        ForEach(games) { game in
-                            Button {
-                                selectedGame = game
-                                selectedTab = game.modules.keys.contains(.aim) ? .aim : .skins
-                                appendLog("Opened \(game.name)")
-                            } label: {
-                                HStack(spacing: 14) {
-                                    brandLogoCard(size: 56)
-
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(game.name)
-                                            .font(.title3.weight(.bold))
-                                            .foregroundStyle(inkDark)
-                                        Text(game.statusText)
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(Color(red: 0.82, green: 0.22, blue: 0.34))
-                                    }
+                                HStack(spacing: 10) {
+                                    Image(systemName: "megaphone.fill")
+                                        .foregroundStyle(brandPurple)
+                                    Text(syncService.catalog?.appSettings.footerText ?? "Fluorite External Is Best")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(inkDark)
                                     Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .foregroundStyle(inkMuted)
                                 }
-                                .padding(16)
-                                .background(cardSurface)
+                                .padding(14)
+                                .background(Color(red: 0.94, green: 0.91, blue: 0.99).opacity(0.92))
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
                                         .stroke(borderTint, lineWidth: 1)
                                 )
-                                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                                .shadow(color: Color.black.opacity(0.04), radius: 10, y: 4)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    } else if mainNavTab == 1 {
-                        if let err = syncService.lastSyncError {
-                            policyNoticeCard(text: "Sync Error: \(err)", color: .red)
-                        }
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .modifier(StaggeredFadeCardModifier(index: 0))
 
-                        VStack(alignment: .leading, spacing: 10) {
-                            ForEach(logs.indices, id: \.self) { idx in
-                                Text(logs[idx])
-                                    .font(.system(.footnote, design: .monospaced))
-                                    .foregroundStyle(inkDark)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(12)
-                                    .background(cardSurface)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                            }
-                        }
-                    } else {
-                        VStack(spacing: 12) {
-                            Button("Sync Remote Catalog Now") {
-                                Task {
-                                    await syncService.syncCatalog(downloadPatches: true)
-                                    showToast(syncService.lastSyncError == nil ? "Synced" : "Sync Failed")
+                                ForEach(Array(games.enumerated()), id: \.element.id) { idx, game in
+                                    Button {
+                                        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+                                        selectedGame = game
+                                        selectedTab = game.modules.keys.contains(.aim) ? .aim : .skins
+                                        appendLog("Opened \(game.name)")
+                                    } label: {
+                                        HStack(spacing: 14) {
+                                            brandLogoCard(size: 56)
+
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                Text(game.name)
+                                                    .font(.title3.weight(.bold))
+                                                    .foregroundStyle(inkDark)
+                                                Text(game.statusText)
+                                                    .font(.caption.weight(.semibold))
+                                                    .foregroundStyle(Color(red: 0.82, green: 0.22, blue: 0.34))
+                                            }
+                                            Spacer()
+                                            Image(systemName: "chevron.right")
+                                                .foregroundStyle(inkMuted)
+                                        }
+                                        .padding(16)
+                                        .background(cardSurface)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                                .stroke(borderTint, lineWidth: 1)
+                                        )
+                                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                                        .shadow(color: Color.black.opacity(0.04), radius: 10, y: 4)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .modifier(StaggeredFadeCardModifier(index: idx + 1))
                                 }
                             }
-                            .font(.headline)
-                            .foregroundStyle(brandPurple)
-                            .frame(maxWidth: .infinity)
-                            .padding()
-                            .background(cardSurface)
-                            .clipShape(RoundedRectangle(cornerRadius: 16))
+                        } else if mainNavTab == 1 {
+                            VStack(alignment: .leading, spacing: 10) {
+                                if let err = syncService.lastSyncError {
+                                    policyNoticeCard(text: "Sync Error: \(err)", color: .red)
+                                }
 
-                            Button("Lock / Sign Out Key") {
-                                isAuthenticated = false
-                                selectedGame = nil
+                                ForEach(Array(logs.enumerated()), id: \.offset) { idx, entry in
+                                    Text(entry)
+                                        .font(.system(.footnote, design: .monospaced))
+                                        .foregroundStyle(inkDark)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(12)
+                                        .background(cardSurface)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                                        .modifier(StaggeredFadeCardModifier(index: idx))
+                                }
                             }
-                            .font(.headline)
-                            .foregroundStyle(inkDark)
-                            .frame(maxWidth: .infinity)
-                            .padding()
-                            .background(cardSurface)
-                            .clipShape(RoundedRectangle(cornerRadius: 16))
+                        } else {
+                            VStack(spacing: 12) {
+                                Button("Sync Remote Catalog Now") {
+                                    Task {
+                                        await syncService.syncCatalog(downloadPatches: true)
+                                        showToast(syncService.lastSyncError == nil ? "Synced" : "Sync Failed")
+                                    }
+                                }
+                                .font(.headline)
+                                .foregroundStyle(brandPurple)
+                                .frame(maxWidth: .infinity)
+                                .padding()
+                                .background(cardSurface)
+                                .clipShape(RoundedRectangle(cornerRadius: 16))
+                                .modifier(StaggeredFadeCardModifier(index: 0))
+
+                                Button("Lock / Sign Out Key") {
+                                    isAuthenticated = false
+                                    selectedGame = nil
+                                }
+                                .font(.headline)
+                                .foregroundStyle(inkDark)
+                                .frame(maxWidth: .infinity)
+                                .padding()
+                                .background(cardSurface)
+                                .clipShape(RoundedRectangle(cornerRadius: 16))
+                                .modifier(StaggeredFadeCardModifier(index: 1))
+                            }
                         }
                     }
+                    .transition(.opacity.combined(with: .offset(y: 10)))
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 20)
@@ -697,6 +772,7 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {
                         Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             selectedGame = nil
                         } label: {
                             Image(systemName: "chevron.left")
@@ -719,6 +795,7 @@ struct ContentView: View {
                         Spacer()
 
                         Button {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                             Task {
                                 await resetAllModules(for: game)
                             }
@@ -737,6 +814,7 @@ struct ContentView: View {
                         Text("\(selectedTab.rawValue) Modules")
                             .font(.title.weight(.bold))
                             .foregroundStyle(.white)
+                            .contentTransition(.opacity)
 
                         HStack(spacing: 8) {
                             Circle()
@@ -768,10 +846,13 @@ struct ContentView: View {
                         )
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .shadow(color: brandPurple.opacity(0.22), radius: 14, y: 6)
 
                     let items = game.modules[selectedTab] ?? []
-                    ForEach(items) { item in
+                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                         moduleCardRow(game: game, item: item)
+                            .id("\(selectedTab.rawValue)-\(item.title)")
+                            .modifier(StaggeredFadeCardModifier(index: idx))
                     }
                 }
                 .padding(.horizontal, 16)
@@ -794,10 +875,19 @@ struct ContentView: View {
         return HStack(spacing: 12) {
             Image(systemName: item.icon)
                 .font(.title3)
-                .foregroundStyle(brandPurple)
+                .foregroundStyle(isOn ? .white : brandPurple)
                 .frame(width: 46, height: 46)
-                .background(Color(red: 0.94, green: 0.92, blue: 0.99))
+                .background(
+                    isOn
+                        ? AnyShapeStyle(LinearGradient(
+                            colors: [brandPurple, Color(red: 0.62, green: 0.36, blue: 0.88)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ))
+                        : AnyShapeStyle(Color(red: 0.94, green: 0.92, blue: 0.99))
+                )
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .animation(.easeInOut(duration: 0.25), value: isOn)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.title)
@@ -831,6 +921,7 @@ struct ContentView: View {
                         showToast("Service Paused")
                         return
                     }
+                    UIImpactFeedbackGenerator(style: newValue ? .medium : .light).impactOccurred()
                     Task {
                         await handleModuleToggle(game: game, category: selectedTab, item: item, key: key, enable: newValue)
                     }
@@ -844,10 +935,10 @@ struct ContentView: View {
         .background(cardSurface)
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(borderTint, lineWidth: 1)
+                .stroke(isOn ? brandPurple.opacity(0.45) : borderTint, lineWidth: isOn ? 1.4 : 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .shadow(color: Color.black.opacity(0.03), radius: 8, y: 3)
+        .modifier(ActivePulseGlowModifier(isActive: isOn, tint: brandPurple))
     }
 
     // MARK: - Patch Matching, Container Resolution & BackupCenter Integration
@@ -902,7 +993,9 @@ struct ContentView: View {
     ) async {
         if enable {
             guard let patch = findMatchingPatch(for: game, category: category, item: item) else {
-                activeStates[key] = true
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                    activeStates[key] = true
+                }
                 let msg = "\(item.title) Done"
                 showToast(msg)
                 appendLog("\(msg) (local)")
@@ -918,12 +1011,16 @@ struct ContentView: View {
                 }
 
                 let summary = try applyPatchFile(fileURL, for: patch, fallbackBundleID: game.bundleID)
-                activeStates[key] = true
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                    activeStates[key] = true
+                }
                 appliedPatchByModuleKey[key] = patch
                 showToast("\(item.title) Done")
                 appendLog("\(item.title) -> \(summary)")
             } catch {
-                activeStates[key] = false
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                    activeStates[key] = false
+                }
                 appliedPatchByModuleKey.removeValue(forKey: key)
                 showToast("\(item.title) Failed")
                 appendLog("Failed \(item.title): \(error.localizedDescription)")
@@ -937,7 +1034,9 @@ struct ContentView: View {
                 appendLog("\(item.title) Restored")
             }
             appliedPatchByModuleKey.removeValue(forKey: key)
-            activeStates[key] = false
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                activeStates[key] = false
+            }
             showToast("\(item.title) Restored")
         }
     }
@@ -950,7 +1049,9 @@ struct ContentView: View {
                 appendLog("Reset \(key) -> \(summary)")
             }
             appliedPatchByModuleKey.removeValue(forKey: key)
-            activeStates[key] = false
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                activeStates[key] = false
+            }
         }
         showToast("All Modules Reset")
         appendLog("Reset all modules for \(game.name)")
@@ -1105,9 +1206,15 @@ struct ContentView: View {
 
     private var floatingMainTabBar: some View {
         HStack(spacing: 28) {
-            tabButton(title: "Games", icon: "gamecontroller.fill", active: mainNavTab == 0) { mainNavTab = 0 }
-            tabButton(title: "Logs", icon: "doc.text.fill", active: mainNavTab == 1) { mainNavTab = 1 }
-            tabButton(title: "Settings", icon: "slider.horizontal.3", active: mainNavTab == 2) { mainNavTab = 2 }
+            tabButton(title: "Games", icon: "gamecontroller.fill", active: mainNavTab == 0) {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { mainNavTab = 0 }
+            }
+            tabButton(title: "Logs", icon: "doc.text.fill", active: mainNavTab == 1) {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { mainNavTab = 1 }
+            }
+            tabButton(title: "Settings", icon: "slider.horizontal.3", active: mainNavTab == 2) {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { mainNavTab = 2 }
+            }
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 12)
@@ -1116,7 +1223,7 @@ struct ContentView: View {
             Capsule().stroke(borderTint, lineWidth: 1)
         )
         .clipShape(Capsule())
-        .shadow(color: Color.purple.opacity(0.12), radius: 16, y: 6)
+        .shadow(color: Color.purple.opacity(0.14), radius: 18, y: 7)
     }
 
     private var categoryTabBar: some View {
@@ -1124,13 +1231,15 @@ struct ContentView: View {
             ForEach(FluoriteCategory.allCases) { cat in
                 let active = selectedTab == cat
                 Button {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                    UIImpactFeedbackGenerator(style: .selection).impactOccurred()
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
                         selectedTab = cat
                     }
                 } label: {
                     VStack(spacing: 4) {
                         Image(systemName: cat.icon)
                             .font(.callout.weight(.semibold))
+                            .scaleEffect(active ? 1.08 : 1.0)
                         Text(cat.rawValue)
                             .font(.caption2.weight(.semibold))
                     }
@@ -1150,14 +1259,18 @@ struct ContentView: View {
                 .stroke(borderTint, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .shadow(color: Color.purple.opacity(0.12), radius: 16, y: 6)
+        .shadow(color: Color.purple.opacity(0.14), radius: 18, y: 7)
     }
 
     private func tabButton(title: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button {
+            UIImpactFeedbackGenerator(style: .selection).impactOccurred()
+            action()
+        } label: {
             VStack(spacing: 4) {
                 Image(systemName: icon)
                     .font(.callout)
+                    .scaleEffect(active ? 1.08 : 1.0)
                 Text(title)
                     .font(.caption2.weight(.semibold))
             }
@@ -1222,7 +1335,7 @@ struct ContentView: View {
         .padding(.vertical, 10)
         .background(Color(red: 0.11, green: 0.12, blue: 0.16))
         .clipShape(Capsule())
-        .shadow(color: Color.black.opacity(0.2), radius: 12, y: 6)
+        .shadow(color: Color.black.opacity(0.22), radius: 14, y: 6)
     }
 
     private func activeCount(for game: FluoriteGameProfile) -> Int {
@@ -1232,18 +1345,25 @@ struct ContentView: View {
 
     private func authenticateAction() {
         isAuthenticating = true
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
-            isAuthenticating = false
-            isAuthenticated = true
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
+                isAuthenticating = false
+                isAuthenticated = true
+            }
             appendLog("Authenticated key: \(licenseKey.isEmpty ? "DEMO" : licenseKey)")
         }
     }
 
     private func showToast(_ text: String) {
         toastWorkItem?.cancel()
-        toastMessage = text
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+            toastMessage = text
+        }
         let item = DispatchWorkItem {
-            toastMessage = nil
+            withAnimation(.easeInOut(duration: 0.25)) {
+                toastMessage = nil
+            }
         }
         toastWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: item)
