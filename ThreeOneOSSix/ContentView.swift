@@ -814,7 +814,8 @@ struct ContentView: View {
                         Text("\(selectedTab.rawValue) Modules")
                             .font(.title.weight(.bold))
                             .foregroundStyle(.white)
-                            .contentTransition(.opacity)
+                            .id(selectedTab)
+                            .transition(.opacity)
 
                         HStack(spacing: 8) {
                             Circle()
@@ -1231,7 +1232,7 @@ struct ContentView: View {
             ForEach(FluoriteCategory.allCases) { cat in
                 let active = selectedTab == cat
                 Button {
-                    UIImpactFeedbackGenerator(style: .selection).impactOccurred()
+                    UISelectionFeedbackGenerator().selectionChanged()
                     withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
                         selectedTab = cat
                     }
@@ -1264,7 +1265,7 @@ struct ContentView: View {
 
     private func tabButton(title: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button {
-            UIImpactFeedbackGenerator(style: .selection).impactOccurred()
+            UISelectionFeedbackGenerator().selectionChanged()
             action()
         } label: {
             VStack(spacing: 4) {
