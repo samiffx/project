@@ -220,16 +220,26 @@ final class CatalogSyncService: ObservableObject {
         return destination
     }
 
-    func localPatchURL(for patchId: String) -> URL? {
-        if let mapped = localFiles[patchId], fileManager.fileExists(atPath: mapped.path) {
-            return mapped
-        }
-        let dir = storageRoot.appendingPathComponent("patches/\(sanitizePathComponent(patchId))", isDirectory: true)
-        guard let files = try? fileManager.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil),
-              let first = files.first else {
+    func localPatchURL(for patch: RemotePatchItem) -> URL? {
+        let candidate = localFiles[patch.id] ?? {
+            let dir = storageRoot.appendingPathComponent("patches/\(sanitizePathComponent(patch.id))", isDirectory: true)
+            guard let files = try? fileManager.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
+                return nil
+            }
+            return files.first
+        }()
+
+        guard let fileURL = candidate, fileManager.fileExists(atPath: fileURL.path) else {
             return nil
         }
-        return first
+
+        if !patch.sha256.isEmpty {
+            guard let data = try? Data(contentsOf: fileURL),
+                  sha256Hex(of: data).lowercased() == patch.sha256.lowercased() else {
+                return nil
+            }
+        }
+        return fileURL
     }
 
     func isBuildAllowed(currentBuild: Int) -> Bool {
@@ -243,7 +253,7 @@ final class CatalogSyncService: ObservableObject {
         guard let patches = catalog?.patches else { return }
         var map: [String: URL] = [:]
         for p in patches {
-            if let u = localPatchURL(for: p.id) {
+            if let u = localPatchURL(for: p) {
                 map[p.id] = u
             }
         }
@@ -898,7 +908,6 @@ struct ContentView: View {
 
     private var settingsTabContent: some View {
         VStack(spacing: 14) {
-            // Color Wheel + Save Theme Card
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 10) {
                     Circle()
@@ -978,11 +987,9 @@ struct ContentView: View {
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .modifier(StaggeredFadeCardModifier(key: "settings.colorwheel", index: 0, animatedKeys: $animatedCardKeys))
 
-            // License Time Left Card (Reference Layout)
             licenseTimeLeftCard
                 .modifier(StaggeredFadeCardModifier(key: "settings.license", index: 1, animatedKeys: $animatedCardKeys))
 
-            // Owner Support Card with Telegram Link
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 UIApplication.shared.open(telegramChatURL)
@@ -1304,7 +1311,7 @@ struct ContentView: View {
         .modifier(ActivePulseGlowModifier(isActive: isOn, tint: brandPurple))
     }
 
-    // MARK: - Patch Matching, Container Resolution & BackupCenter Integration
+    // MARK: - Strict Patch Matching, Container Resolution & BackupCenter Integration
 
     private func normalizeMatchKey(_ value: String) -> String {
         value.lowercased().filter { $0.isLetter || $0.isNumber }
@@ -1324,6 +1331,17 @@ struct ContentView: View {
         }
         let pool = bundleMatches.isEmpty ? patches : bundleMatches
 
+        // 1. Exact id/name + matching category
+        if let exactCat = pool.first(where: {
+            let pCat = normalizeMatchKey($0.category)
+            let pId = normalizeMatchKey($0.id)
+            let pName = normalizeMatchKey($0.name)
+            return pCat == targetCat && (pId == targetItem || pName == targetItem)
+        }) {
+            return exactCat
+        }
+
+        // 2. Exact id/name regardless of category
         if let exact = pool.first(where: {
             let pId = normalizeMatchKey($0.id)
             let pName = normalizeMatchKey($0.name)
@@ -1332,16 +1350,17 @@ struct ContentView: View {
             return exact
         }
 
-        if let partial = pool.first(where: {
-            let pId = normalizeMatchKey($0.id)
-            let pName = normalizeMatchKey($0.name)
-            return pName.contains(targetItem) || targetItem.contains(pName) || pId.contains(targetItem)
-        }) {
-            return partial
-        }
-
-        if let catMatch = pool.first(where: { normalizeMatchKey($0.category) == targetCat }) {
-            return catMatch
+        // 3. Exact match with trailing "antenna" stripped ONLY when not on Antenna tab
+        if category != .antenna {
+            if let catMatch = pool.first(where: {
+                let pCat = normalizeMatchKey($0.category)
+                let pId = normalizeMatchKey($0.id)
+                let pName = normalizeMatchKey($0.name)
+                let hasAntenna = pId.contains("antenna") || pName.contains("antenna")
+                return !hasAntenna && pCat == targetCat && (pName == targetItem || pId == targetItem)
+            }) {
+                return catMatch
+            }
         }
 
         return nil
@@ -1367,7 +1386,7 @@ struct ContentView: View {
 
             do {
                 let fileURL: URL
-                if let existing = syncService.localPatchURL(for: patch.id) {
+                if let existing = syncService.localPatchURL(for: patch) {
                     fileURL = existing
                 } else {
                     fileURL = try await syncService.downloadAndVerify(patch: patch)
@@ -1379,7 +1398,7 @@ struct ContentView: View {
                 }
                 appliedPatchByModuleKey[key] = patch
                 showToast("\(item.title) Done")
-                appendLog("\(item.title) -> \(summary)")
+                appendLog("\(item.title) [\(patch.id)] -> \(summary)")
             } catch {
                 withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
                     activeStates[key] = false
@@ -1392,7 +1411,7 @@ struct ContentView: View {
             let patch = appliedPatchByModuleKey[key] ?? findMatchingPatch(for: game, category: category, item: item)
             if let patch {
                 let summary = restorePatch(for: patch, fallbackBundleID: game.bundleID)
-                appendLog("\(item.title) -> \(summary)")
+                appendLog("\(item.title) [\(patch.id)] -> \(summary)")
             } else {
                 appendLog("\(item.title) Restored")
             }
@@ -1480,6 +1499,16 @@ struct ContentView: View {
         resolvedTargetPaths(for: patch, fallbackBundleID: fallbackBundleID).map { URL(fileURLWithPath: $0) }
     }
 
+    private func stagedPatchDirectory(for patch: RemotePatchItem, fallbackBundleID: String) -> URL {
+        let fm = FileManager.default
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
+        let safeBundle = patch.bundleId.isEmpty ? fallbackBundleID : patch.bundleId
+        let safePatchId = patch.id.unicodeScalars
+            .map { CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_.")).contains($0) ? Character($0) : "_" }
+            .reduce("") { $0 + String($1) }
+        return docs.appendingPathComponent("YumiFovCache/staged/\(safeBundle)/\(safePatchId)", isDirectory: true)
+    }
+
     @discardableResult
     private func applyPatchFile(_ fileURL: URL, for patch: RemotePatchItem, fallbackBundleID: String) throws -> String {
         let fm = FileManager.default
@@ -1496,10 +1525,7 @@ struct ContentView: View {
             }
         }
 
-        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let safeBundle = patch.bundleId.isEmpty ? fallbackBundleID : patch.bundleId
-        let stagedDir = docs
-            .appendingPathComponent("YumiFovCache/staged/\(safeBundle)", isDirectory: true)
+        let stagedDir = stagedPatchDirectory(for: patch, fallbackBundleID: fallbackBundleID)
         try fm.createDirectory(at: stagedDir, withIntermediateDirectories: true)
 
         let stagedName = targets.first?.lastPathComponent ?? fileURL.lastPathComponent
@@ -1550,10 +1576,7 @@ struct ContentView: View {
             }
         }
 
-        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let safeBundle = patch.bundleId.isEmpty ? fallbackBundleID : patch.bundleId
-        let stagedDir = docs
-            .appendingPathComponent("YumiFovCache/staged/\(safeBundle)", isDirectory: true)
+        let stagedDir = stagedPatchDirectory(for: patch, fallbackBundleID: fallbackBundleID)
         try? fm.removeItem(at: stagedDir)
 
         if !restoreErrors.isEmpty {
