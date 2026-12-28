@@ -380,6 +380,11 @@ struct ContentView: View {
     @State private var mainNavTab = 0
     @State private var logs: [String] = ["Session initialized", "Device support verified"]
 
+    // Login page staged opening states (matched to video_1.mp4)
+    @State private var authLogoVisible = false
+    @State private var authTitleVisible = false
+    @State private var authCardVisible = false
+
     private let inkDark = Color(red: 0.11, green: 0.09, blue: 0.18)
     private let inkMuted = Color(red: 0.36, green: 0.34, blue: 0.45)
     private let brandPurple = Color(red: 0.46, green: 0.22, blue: 0.68)
@@ -493,6 +498,9 @@ struct ContentView: View {
             Spacer()
 
             brandLogoCard(size: 88)
+                .opacity(authLogoVisible ? 1 : 0)
+                .scaleEffect(authLogoVisible ? 1.0 : 0.90)
+                .offset(y: authLogoVisible ? 0 : 12)
 
             VStack(spacing: 6) {
                 Text(syncService.catalog?.appSettings.appName ?? "Fluorite")
@@ -515,6 +523,8 @@ struct ContentView: View {
                 .font(.caption.weight(.semibold))
                 .padding(.top, 2)
             }
+            .opacity(authTitleVisible ? 1 : 0)
+            .offset(y: authTitleVisible ? 0 : 16)
 
             VStack(alignment: .leading, spacing: 12) {
                 Text("LICENSE KEY")
@@ -589,11 +599,37 @@ struct ContentView: View {
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .shadow(color: Color.purple.opacity(0.08), radius: 18, y: 8)
             .padding(.horizontal, 22)
+            .opacity(authCardVisible ? 1 : 0)
+            .scaleEffect(authCardVisible ? 1.0 : 0.975)
+            .offset(y: authCardVisible ? 0 : 22)
 
             Spacer()
             Spacer()
         }
-        .modifier(StaggeredFadeCardModifier(key: "auth.card", index: 0, animatedKeys: $animatedCardKeys))
+        .onAppear {
+            triggerAuthOpeningAnimation()
+        }
+        .onDisappear {
+            authLogoVisible = false
+            authTitleVisible = false
+            authCardVisible = false
+        }
+    }
+
+    private func triggerAuthOpeningAnimation() {
+        authLogoVisible = false
+        authTitleVisible = false
+        authCardVisible = false
+
+        withAnimation(.easeOut(duration: 0.36).delay(0.04)) {
+            authLogoVisible = true
+        }
+        withAnimation(.easeOut(duration: 0.38).delay(0.14)) {
+            authTitleVisible = true
+        }
+        withAnimation(.spring(response: 0.46, dampingFraction: 0.86).delay(0.24)) {
+            authCardVisible = true
+        }
     }
 
     private var gamePickerScreen: some View {
@@ -1392,41 +1428,59 @@ struct FluoriteBackgroundView: View {
             ZStack {
                 LinearGradient(
                     colors: [
-                        Color(red: 0.96, green: 0.94, blue: 1.0),
-                        Color(red: 0.91, green: 0.87, blue: 0.99),
-                        Color(red: 0.95, green: 0.93, blue: 1.0)
+                        Color(red: 0.97, green: 0.95, blue: 1.0),
+                        Color(red: 0.92, green: 0.89, blue: 0.99),
+                        Color(red: 0.96, green: 0.94, blue: 1.0)
                     ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
 
                 Canvas { context, size in
-                    for i in 0..<14 {
+                    // Soft out-of-focus lavender bokeh orbs (matching video_1.mp4)
+                    for i in 0..<12 {
                         let fi = Double(i)
-                        let x = ((sin(t * 0.25 + fi * 1.3) * 0.5 + 0.5) * size.width)
-                        let y = ((cos(t * 0.19 + fi * 0.9) * 0.5 + 0.5) * size.height)
-                        let radius = CGFloat(26 + (i % 4) * 16)
-                        let rect = CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)
+                        let baseX = (0.12 + 0.76 * ((fi * 0.37).truncatingRemainder(dividingBy: 1.0))) * size.width
+                        let baseY = (0.10 + 0.80 * ((fi * 0.61).truncatingRemainder(dividingBy: 1.0))) * size.height
+                        let x = baseX + sin(t * 0.12 + fi * 1.1) * 28
+                        let y = baseY + cos(t * 0.10 + fi * 0.8) * 34
+                        let radius = CGFloat(34 + (i % 4) * 18)
+                        let center = CGPoint(x: x, y: y)
+
+                        let gradient = Gradient(stops: [
+                            .init(color: Color(red: 0.56, green: 0.38, blue: 0.82).opacity(0.14), location: 0.0),
+                            .init(color: Color(red: 0.62, green: 0.45, blue: 0.86).opacity(0.06), location: 0.55),
+                            .init(color: Color.clear, location: 1.0)
+                        ])
+
                         context.fill(
-                            Path(ellipseIn: rect),
-                            with: .color(Color.purple.opacity(0.055))
+                            Path(ellipseIn: CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)),
+                            with: .radialGradient(gradient, center: center, startRadius: 2, endRadius: radius)
                         )
                     }
 
-                    for i in 0..<18 {
+                    // Slow-drifting rounded-square confetti particles (matching video_1.mp4)
+                    for i in 0..<24 {
                         let fi = Double(i)
-                        let x = ((cos(t * 0.32 + fi * 1.7) * 0.5 + 0.5) * size.width)
-                        let y = ((sin(t * 0.27 + fi * 2.1) * 0.5 + 0.5) * size.height)
                         let side = CGFloat(8 + (i % 3) * 4)
-                        let angle = Angle.radians(t * 0.4 + fi)
+                        let corner = CGFloat(2.5)
+                        let driftX = sin(t * 0.14 + fi * 1.45) * 22
+                        let driftY = ((t * 11.0 + fi * 53.0).truncatingRemainder(dividingBy: Double(size.height + 80))) - 40
+                        let x = ((fi * 0.173).truncatingRemainder(dividingBy: 1.0)) * size.width + driftX
+                        let y = size.height - driftY
+                        let angle = Angle.radians(t * 0.18 + fi * 0.9)
+
                         var transform = CGAffineTransform.identity
                         transform = transform.translatedBy(x: x, y: y)
                         transform = transform.rotated(by: angle.radians)
-                        let square = Path(CGRect(x: -side / 2, y: -side / 2, width: side, height: side))
-                            .applying(transform)
+
+                        let rect = CGRect(x: -side / 2, y: -side / 2, width: side, height: side)
+                        let rounded = Path(roundedRect: rect, cornerRadius: corner).applying(transform)
+                        let alpha = 0.10 + Double(i % 3) * 0.04
+
                         context.fill(
-                            square,
-                            with: .color(Color(red: 0.54, green: 0.30, blue: 0.80).opacity(0.14))
+                            rounded,
+                            with: .color(Color(red: 0.52, green: 0.30, blue: 0.78).opacity(alpha))
                         )
                     }
                 }
