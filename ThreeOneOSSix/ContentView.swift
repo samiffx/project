@@ -380,7 +380,7 @@ struct ContentView: View {
     @State private var mainNavTab = 0
     @State private var logs: [String] = ["Session initialized", "Device support verified"]
 
-    // Login page staged opening states (matched to video_1.mp4)
+    // Login page staged opening states
     @State private var authLogoVisible = false
     @State private var authTitleVisible = false
     @State private var authCardVisible = false
@@ -1428,59 +1428,41 @@ struct FluoriteBackgroundView: View {
             ZStack {
                 LinearGradient(
                     colors: [
-                        Color(red: 0.97, green: 0.95, blue: 1.0),
-                        Color(red: 0.92, green: 0.89, blue: 0.99),
-                        Color(red: 0.96, green: 0.94, blue: 1.0)
+                        Color(red: 0.96, green: 0.94, blue: 1.0),
+                        Color(red: 0.91, green: 0.87, blue: 0.99),
+                        Color(red: 0.95, green: 0.93, blue: 1.0)
                     ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
 
                 Canvas { context, size in
-                    // Soft out-of-focus lavender bokeh orbs (matching video_1.mp4)
-                    for i in 0..<12 {
+                    for i in 0..<14 {
                         let fi = Double(i)
-                        let baseX = (0.12 + 0.76 * ((fi * 0.37).truncatingRemainder(dividingBy: 1.0))) * size.width
-                        let baseY = (0.10 + 0.80 * ((fi * 0.61).truncatingRemainder(dividingBy: 1.0))) * size.height
-                        let x = baseX + sin(t * 0.12 + fi * 1.1) * 28
-                        let y = baseY + cos(t * 0.10 + fi * 0.8) * 34
-                        let radius = CGFloat(34 + (i % 4) * 18)
-                        let center = CGPoint(x: x, y: y)
-
-                        let gradient = Gradient(stops: [
-                            .init(color: Color(red: 0.56, green: 0.38, blue: 0.82).opacity(0.14), location: 0.0),
-                            .init(color: Color(red: 0.62, green: 0.45, blue: 0.86).opacity(0.06), location: 0.55),
-                            .init(color: Color.clear, location: 1.0)
-                        ])
-
+                        let x = ((sin(t * 0.25 + fi * 1.3) * 0.5 + 0.5) * size.width)
+                        let y = ((cos(t * 0.19 + fi * 0.9) * 0.5 + 0.5) * size.height)
+                        let radius = CGFloat(26 + (i % 4) * 16)
+                        let rect = CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)
                         context.fill(
-                            Path(ellipseIn: CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)),
-                            with: .radialGradient(gradient, center: center, startRadius: 2, endRadius: radius)
+                            Path(ellipseIn: rect),
+                            with: .color(Color.purple.opacity(0.055))
                         )
                     }
 
-                    // Slow-drifting rounded-square confetti particles (matching video_1.mp4)
-                    for i in 0..<24 {
+                    for i in 0..<18 {
                         let fi = Double(i)
+                        let x = ((cos(t * 0.32 + fi * 1.7) * 0.5 + 0.5) * size.width)
+                        let y = ((sin(t * 0.27 + fi * 2.1) * 0.5 + 0.5) * size.height)
                         let side = CGFloat(8 + (i % 3) * 4)
-                        let corner = CGFloat(2.5)
-                        let driftX = sin(t * 0.14 + fi * 1.45) * 22
-                        let driftY = ((t * 11.0 + fi * 53.0).truncatingRemainder(dividingBy: Double(size.height + 80))) - 40
-                        let x = ((fi * 0.173).truncatingRemainder(dividingBy: 1.0)) * size.width + driftX
-                        let y = size.height - driftY
-                        let angle = Angle.radians(t * 0.18 + fi * 0.9)
-
+                        let angle = Angle.radians(t * 0.4 + fi)
                         var transform = CGAffineTransform.identity
                         transform = transform.translatedBy(x: x, y: y)
                         transform = transform.rotated(by: angle.radians)
-
-                        let rect = CGRect(x: -side / 2, y: -side / 2, width: side, height: side)
-                        let rounded = Path(roundedRect: rect, cornerRadius: corner).applying(transform)
-                        let alpha = 0.10 + Double(i % 3) * 0.04
-
+                        let square = Path(CGRect(x: -side / 2, y: -side / 2, width: side, height: side))
+                            .applying(transform)
                         context.fill(
-                            rounded,
-                            with: .color(Color(red: 0.52, green: 0.30, blue: 0.78).opacity(alpha))
+                            square,
+                            with: .color(Color(red: 0.54, green: 0.30, blue: 0.80).opacity(0.14))
                         )
                     }
                 }
