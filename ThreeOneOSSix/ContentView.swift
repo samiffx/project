@@ -111,6 +111,7 @@ final class CatalogSyncService: ObservableObject {
     @Published private(set) var isSyncing = false
     @Published private(set) var lastSyncError: String?
     @Published private(set) var localFiles: [String: URL] = [:]
+    @Published private(set) var lastUpdatedCount: Int = 0
 
     private var storageRoot: URL {
         let docs = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first!
@@ -138,14 +139,16 @@ final class CatalogSyncService: ObservableObject {
         self.catalog = decoded
     }
 
-    func syncCatalog(downloadPatches: Bool = true) async {
+    func syncCatalog(downloadPatches: Bool = true, forceRefresh: Bool = true) async {
         guard !isSyncing else { return }
         isSyncing = true
         lastSyncError = nil
+        lastUpdatedCount = 0
         defer { isSyncing = false }
 
         do {
-            let cacheBusted = "\(catalogEndpoint)?t=\(Int(Date().timeIntervalSince1970))"
+            let nonce = "\(Int(Date().timeIntervalSince1970))_\(Int.random(in: 1000...9999))"
+            let cacheBusted = "\(catalogEndpoint)?t=\(nonce)"
             guard let url = URL(string: cacheBusted) else {
                 throw CatalogSyncError.invalidURL
             }
@@ -164,14 +167,17 @@ final class CatalogSyncService: ObservableObject {
             try? data.write(to: manifestCacheURL, options: .atomic)
 
             if downloadPatches && !decoded.servicePaused {
+                var updated = 0
                 for item in decoded.patches {
                     do {
-                        let localURL = try await downloadAndVerify(patch: item)
+                        let localURL = try await downloadAndVerify(patch: item, forceRefresh: forceRefresh)
                         localFiles[item.id] = localURL
+                        updated += 1
                     } catch {
                         lastSyncError = "\(item.name): \(error.localizedDescription)"
                     }
                 }
+                lastUpdatedCount = updated
             }
             refreshLocalFileMap()
         } catch {
@@ -179,7 +185,7 @@ final class CatalogSyncService: ObservableObject {
         }
     }
 
-    func downloadAndVerify(patch: RemotePatchItem) async throws -> URL {
+    func downloadAndVerify(patch: RemotePatchItem, forceRefresh: Bool = false) async throws -> URL {
         let safeFolder = sanitizePathComponent(patch.id)
         let shaPrefix = String(patch.sha256.lowercased().prefix(12))
         let safeFile = sanitizePathComponent(patch.fileName.isEmpty ? "\(patch.id).bin" : patch.fileName)
@@ -187,7 +193,8 @@ final class CatalogSyncService: ObservableObject {
         try fileManager.createDirectory(at: patchDir, withIntermediateDirectories: true)
         let destination = patchDir.appendingPathComponent(shaPrefix.isEmpty ? safeFile : "\(shaPrefix)_\(safeFile)")
 
-        if fileManager.fileExists(atPath: destination.path),
+        if !forceRefresh,
+           fileManager.fileExists(atPath: destination.path),
            !patch.sha256.isEmpty,
            let existingData = try? Data(contentsOf: destination),
            sha256Hex(of: existingData).lowercased() == patch.sha256.lowercased() {
@@ -195,7 +202,8 @@ final class CatalogSyncService: ObservableObject {
         }
 
         let sep = patch.fileUrl.contains("?") ? "&" : "?"
-        let busted = patch.fileUrl.isEmpty ? "" : "\(patch.fileUrl)\(sep)cb=\(Int(Date().timeIntervalSince1970))"
+        let nonce = "\(Int(Date().timeIntervalSince1970))_\(Int.random(in: 1000...9999))"
+        let busted = patch.fileUrl.isEmpty ? "" : "\(patch.fileUrl)\(sep)cb=\(nonce)"
         guard let encodedURL = busted.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
               let url = URL(string: encodedURL),
               !busted.isEmpty else {
@@ -216,6 +224,12 @@ final class CatalogSyncService: ObservableObject {
             let expected = patch.sha256.lowercased()
             if actual != expected {
                 throw CatalogSyncError.sha256Mismatch(expected: expected, actual: actual)
+            }
+        }
+
+        if let existingFiles = try? fileManager.contentsOfDirectory(at: patchDir, includingPropertiesForKeys: nil) {
+            for oldURL in existingFiles where oldURL.lastPathComponent != destination.lastPathComponent {
+                try? fileManager.removeItem(at: oldURL)
             }
         }
 
@@ -582,13 +596,15 @@ struct ContentView: View {
         .task {
             guard !hasSyncedOnce else { return }
             hasSyncedOnce = true
-            await syncService.syncCatalog(downloadPatches: true)
+            appendLog("Auto-updating patches from server...")
+            await syncService.syncCatalog(downloadPatches: true, forceRefresh: true)
             ThemeStorage.updateLastCheckNow()
             lastCheckAt = Date()
             if let err = syncService.lastSyncError {
                 appendLog("Sync error: \(err)")
             } else if let count = syncService.catalog?.patches.count {
-                appendLog("Catalog synced (\(count) patches)")
+                appendLog("Auto-updated \(syncService.lastUpdatedCount)/\(count) patches")
+                showToast("Patches Auto-Updated")
             }
         }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { date in
@@ -768,15 +784,15 @@ struct ContentView: View {
                         if mainNavTab == 1 {
                             Button {
                                 Task {
-                                    await syncService.syncCatalog(downloadPatches: true)
+                                    await syncService.syncCatalog(downloadPatches: true, forceRefresh: true)
                                     ThemeStorage.updateLastCheckNow()
                                     lastCheckAt = Date()
                                     if let err = syncService.lastSyncError {
                                         appendLog("Sync error: \(err)")
                                         showToast("Sync Failed")
                                     } else {
-                                        appendLog("Catalog synced")
-                                        showToast("Catalog Synced")
+                                        appendLog("Catalog auto-updated (\(syncService.lastUpdatedCount) patches)")
+                                        showToast("Patches Updated")
                                     }
                                 }
                             } label: {
@@ -962,7 +978,7 @@ struct ContentView: View {
 
             Button("Sync Remote Catalog Now") {
                 Task {
-                    await syncService.syncCatalog(downloadPatches: true)
+                    await syncService.syncCatalog(downloadPatches: true, forceRefresh: true)
                     ThemeStorage.updateLastCheckNow()
                     lastCheckAt = Date()
                     showToast(syncService.lastSyncError == nil ? "Synced" : "Sync Failed")
@@ -1186,7 +1202,7 @@ struct ContentView: View {
             }
 
             do {
-                let fileURL = try await syncService.downloadAndVerify(patch: patch)
+                let fileURL = try await syncService.downloadAndVerify(patch: patch, forceRefresh: false)
                 let summary = try applyPatchFile(fileURL, for: patch, fallbackBundleID: game.bundleID)
                 withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { activeStates[key] = true }
                 appliedPatchByModuleKey[key] = patch
