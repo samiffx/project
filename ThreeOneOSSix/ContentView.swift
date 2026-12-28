@@ -300,21 +300,34 @@ struct FluoriteGameProfile: Identifiable {
     let modules: [FluoriteCategory: [FluoriteModuleItem]]
 }
 
-// MARK: - Premium Motion Modifiers
+// MARK: - Premium Motion Modifiers (Blink-Free Session Fade)
 
 private struct StaggeredFadeCardModifier: ViewModifier {
+    let key: String
     let index: Int
+    @Binding var animatedKeys: Set<String>
     @State private var appeared = false
+
+    private var alreadyAnimated: Bool {
+        animatedKeys.contains(key)
+    }
 
     func body(content: Content) -> some View {
         content
-            .opacity(appeared ? 1 : 0)
-            .offset(y: appeared ? 0 : 14)
-            .scaleEffect(appeared ? 1 : 0.985)
+            .opacity((alreadyAnimated || appeared) ? 1 : 0)
+            .offset(y: (alreadyAnimated || appeared) ? 0 : 12)
+            .scaleEffect((alreadyAnimated || appeared) ? 1 : 0.988)
             .onAppear {
-                let delay = min(Double(index) * 0.035, 0.35)
-                withAnimation(.spring(response: 0.44, dampingFraction: 0.82).delay(delay)) {
+                guard !alreadyAnimated else {
                     appeared = true
+                    return
+                }
+                let delay = min(Double(index) * 0.03, 0.25)
+                withAnimation(.spring(response: 0.40, dampingFraction: 0.85).delay(delay)) {
+                    appeared = true
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay + 0.35) {
+                    animatedKeys.insert(key)
                 }
             }
     }
@@ -360,6 +373,8 @@ struct ContentView: View {
     @State private var selectedTab: FluoriteCategory = .aim
     @State private var activeStates: [String: Bool] = [:]
     @State private var appliedPatchByModuleKey: [String: RemotePatchItem] = [:]
+    @State private var animatedCardKeys: Set<String> = []
+    @State private var hasSyncedOnce = false
     @State private var toastMessage: String?
     @State private var toastWorkItem: DispatchWorkItem?
     @State private var mainNavTab = 0
@@ -462,6 +477,8 @@ struct ContentView: View {
         .animation(.spring(response: 0.42, dampingFraction: 0.84), value: selectedGame?.id)
         .animation(.spring(response: 0.34, dampingFraction: 0.82), value: toastMessage)
         .task {
+            guard !hasSyncedOnce else { return }
+            hasSyncedOnce = true
             await syncService.syncCatalog(downloadPatches: true)
             if let err = syncService.lastSyncError {
                 appendLog("Sync error: \(err)")
@@ -576,7 +593,7 @@ struct ContentView: View {
             Spacer()
             Spacer()
         }
-        .modifier(StaggeredFadeCardModifier(index: 0))
+        .modifier(StaggeredFadeCardModifier(key: "auth.card", index: 0, animatedKeys: $animatedCardKeys))
     }
 
     private var gamePickerScreen: some View {
@@ -587,8 +604,6 @@ struct ContentView: View {
                         Text(mainNavTab == 0 ? "Pick Your Game" : (mainNavTab == 1 ? "Logs" : "Settings"))
                             .font(.system(size: 32, weight: .bold))
                             .foregroundStyle(inkDark)
-                            .id(mainNavTab)
-                            .transition(.opacity.combined(with: .offset(y: 6)))
 
                         Spacer()
 
@@ -630,113 +645,110 @@ struct ContentView: View {
                         }
                     }
 
-                    Group {
-                        if mainNavTab == 0 {
-                            VStack(alignment: .leading, spacing: 16) {
-                                Text("Select the target application to begin your session.")
-                                    .font(.subheadline)
-                                    .foregroundStyle(inkMuted)
+                    if mainNavTab == 0 {
+                        VStack(alignment: .leading, spacing: 16) {
+                            Text("Select the target application to begin your session.")
+                                .font(.subheadline)
+                                .foregroundStyle(inkMuted)
 
-                                HStack(spacing: 10) {
-                                    Image(systemName: "megaphone.fill")
-                                        .foregroundStyle(brandPurple)
-                                    Text(syncService.catalog?.appSettings.footerText ?? "Fluorite External Is Best")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(inkDark)
-                                    Spacer()
-                                }
-                                .padding(14)
-                                .background(Color(red: 0.94, green: 0.91, blue: 0.99).opacity(0.92))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .stroke(borderTint, lineWidth: 1)
-                                )
-                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                .modifier(StaggeredFadeCardModifier(index: 0))
+                            HStack(spacing: 10) {
+                                Image(systemName: "megaphone.fill")
+                                    .foregroundStyle(brandPurple)
+                                Text(syncService.catalog?.appSettings.footerText ?? "Fluorite External Is Best")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(inkDark)
+                                Spacer()
+                            }
+                            .padding(14)
+                            .background(Color(red: 0.94, green: 0.91, blue: 0.99).opacity(0.92))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .stroke(borderTint, lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .modifier(StaggeredFadeCardModifier(key: "picker.banner", index: 0, animatedKeys: $animatedCardKeys))
 
-                                ForEach(Array(games.enumerated()), id: \.element.id) { idx, game in
-                                    Button {
-                                        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-                                        selectedGame = game
-                                        selectedTab = game.modules.keys.contains(.aim) ? .aim : .skins
-                                        appendLog("Opened \(game.name)")
-                                    } label: {
-                                        HStack(spacing: 14) {
-                                            brandLogoCard(size: 56)
+                            ForEach(Array(games.enumerated()), id: \.element.id) { idx, game in
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+                                    selectedGame = game
+                                    selectedTab = game.modules.keys.contains(.aim) ? .aim : .skins
+                                    appendLog("Opened \(game.name)")
+                                } label: {
+                                    HStack(spacing: 14) {
+                                        brandLogoCard(size: 56)
 
-                                            VStack(alignment: .leading, spacing: 4) {
-                                                Text(game.name)
-                                                    .font(.title3.weight(.bold))
-                                                    .foregroundStyle(inkDark)
-                                                Text(game.statusText)
-                                                    .font(.caption.weight(.semibold))
-                                                    .foregroundStyle(Color(red: 0.82, green: 0.22, blue: 0.34))
-                                            }
-                                            Spacer()
-                                            Image(systemName: "chevron.right")
-                                                .foregroundStyle(inkMuted)
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(game.name)
+                                                .font(.title3.weight(.bold))
+                                                .foregroundStyle(inkDark)
+                                            Text(game.statusText)
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(Color(red: 0.82, green: 0.22, blue: 0.34))
                                         }
-                                        .padding(16)
-                                        .background(cardSurface)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                                .stroke(borderTint, lineWidth: 1)
-                                        )
-                                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                                        .shadow(color: Color.black.opacity(0.04), radius: 10, y: 4)
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .foregroundStyle(inkMuted)
                                     }
-                                    .buttonStyle(.plain)
-                                    .modifier(StaggeredFadeCardModifier(index: idx + 1))
+                                    .padding(16)
+                                    .background(cardSurface)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                            .stroke(borderTint, lineWidth: 1)
+                                    )
+                                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                                    .shadow(color: Color.black.opacity(0.04), radius: 10, y: 4)
                                 }
-                            }
-                        } else if mainNavTab == 1 {
-                            VStack(alignment: .leading, spacing: 10) {
-                                if let err = syncService.lastSyncError {
-                                    policyNoticeCard(text: "Sync Error: \(err)", color: .red)
-                                }
-
-                                ForEach(Array(logs.enumerated()), id: \.offset) { idx, entry in
-                                    Text(entry)
-                                        .font(.system(.footnote, design: .monospaced))
-                                        .foregroundStyle(inkDark)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(12)
-                                        .background(cardSurface)
-                                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                                        .modifier(StaggeredFadeCardModifier(index: idx))
-                                }
-                            }
-                        } else {
-                            VStack(spacing: 12) {
-                                Button("Sync Remote Catalog Now") {
-                                    Task {
-                                        await syncService.syncCatalog(downloadPatches: true)
-                                        showToast(syncService.lastSyncError == nil ? "Synced" : "Sync Failed")
-                                    }
-                                }
-                                .font(.headline)
-                                .foregroundStyle(brandPurple)
-                                .frame(maxWidth: .infinity)
-                                .padding()
-                                .background(cardSurface)
-                                .clipShape(RoundedRectangle(cornerRadius: 16))
-                                .modifier(StaggeredFadeCardModifier(index: 0))
-
-                                Button("Lock / Sign Out Key") {
-                                    isAuthenticated = false
-                                    selectedGame = nil
-                                }
-                                .font(.headline)
-                                .foregroundStyle(inkDark)
-                                .frame(maxWidth: .infinity)
-                                .padding()
-                                .background(cardSurface)
-                                .clipShape(RoundedRectangle(cornerRadius: 16))
-                                .modifier(StaggeredFadeCardModifier(index: 1))
+                                .buttonStyle(.plain)
+                                .modifier(StaggeredFadeCardModifier(key: "picker.game.\(game.bundleID)", index: idx + 1, animatedKeys: $animatedCardKeys))
                             }
                         }
+                    } else if mainNavTab == 1 {
+                        VStack(alignment: .leading, spacing: 10) {
+                            if let err = syncService.lastSyncError {
+                                policyNoticeCard(text: "Sync Error: \(err)", color: .red)
+                            }
+
+                            ForEach(Array(logs.enumerated()), id: \.offset) { idx, entry in
+                                Text(entry)
+                                    .font(.system(.footnote, design: .monospaced))
+                                    .foregroundStyle(inkDark)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(12)
+                                    .background(cardSurface)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                    .modifier(StaggeredFadeCardModifier(key: "logs.row.\(idx)", index: idx, animatedKeys: $animatedCardKeys))
+                            }
+                        }
+                    } else {
+                        VStack(spacing: 12) {
+                            Button("Sync Remote Catalog Now") {
+                                Task {
+                                    await syncService.syncCatalog(downloadPatches: true)
+                                    showToast(syncService.lastSyncError == nil ? "Synced" : "Sync Failed")
+                                }
+                            }
+                            .font(.headline)
+                            .foregroundStyle(brandPurple)
+                            .frame(maxWidth: .infinity)
+                            .padding()
+                            .background(cardSurface)
+                            .clipShape(RoundedRectangle(cornerRadius: 16))
+                            .modifier(StaggeredFadeCardModifier(key: "settings.sync", index: 0, animatedKeys: $animatedCardKeys))
+
+                            Button("Lock / Sign Out Key") {
+                                isAuthenticated = false
+                                selectedGame = nil
+                            }
+                            .font(.headline)
+                            .foregroundStyle(inkDark)
+                            .frame(maxWidth: .infinity)
+                            .padding()
+                            .background(cardSurface)
+                            .clipShape(RoundedRectangle(cornerRadius: 16))
+                            .modifier(StaggeredFadeCardModifier(key: "settings.lock", index: 1, animatedKeys: $animatedCardKeys))
+                        }
                     }
-                    .transition(.opacity.combined(with: .offset(y: 10)))
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 20)
@@ -814,8 +826,6 @@ struct ContentView: View {
                         Text("\(selectedTab.rawValue) Modules")
                             .font(.title.weight(.bold))
                             .foregroundStyle(.white)
-                            .id(selectedTab)
-                            .transition(.opacity)
 
                         HStack(spacing: 8) {
                             Circle()
@@ -851,9 +861,9 @@ struct ContentView: View {
 
                     let items = game.modules[selectedTab] ?? []
                     ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                        let cardKey = "mod.\(game.bundleID).\(selectedTab.rawValue).\(item.title)"
                         moduleCardRow(game: game, item: item)
-                            .id("\(selectedTab.rawValue)-\(item.title)")
-                            .modifier(StaggeredFadeCardModifier(index: idx))
+                            .modifier(StaggeredFadeCardModifier(key: cardKey, index: idx, animatedKeys: $animatedCardKeys))
                     }
                 }
                 .padding(.horizontal, 16)
