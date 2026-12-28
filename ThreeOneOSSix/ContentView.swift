@@ -565,4 +565,933 @@ struct ContentView: View {
                     ))
             } else {
                 gamePickerScreen
-                    .transition(.opacity.combined(with: .scale(scale: 
+                    .transition(.opacity.combined(with: .scale(scale: 0.985)))
+            }
+
+            if let toastMessage {
+                toastPill(text: toastMessage)
+                    .padding(.top, 10)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .zIndex(20)
+            }
+        }
+        .preferredColorScheme(.light)
+        .animation(.spring(response: 0.42, dampingFraction: 0.84), value: isAuthenticated)
+        .animation(.spring(response: 0.42, dampingFraction: 0.84), value: selectedGame?.id)
+        .animation(.spring(response: 0.34, dampingFraction: 0.82), value: toastMessage)
+        .task {
+            guard !hasSyncedOnce else { return }
+            hasSyncedOnce = true
+            await syncService.syncCatalog(downloadPatches: true)
+            ThemeStorage.updateLastCheckNow()
+            lastCheckAt = Date()
+            if let err = syncService.lastSyncError {
+                appendLog("Sync error: \(err)")
+            } else if let count = syncService.catalog?.patches.count {
+                appendLog("Catalog synced (\(count) patches)")
+            }
+        }
+        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { date in
+            nowTick = date
+        }
+    }
+
+    private var authScreen: some View {
+        VStack(spacing: 16) {
+            Spacer()
+
+            brandLogoCard(size: 88)
+                .opacity(authLogoVisible ? 1 : 0)
+                .scaleEffect(authLogoVisible ? 1.0 : 0.90)
+                .offset(y: authLogoVisible ? 0 : 12)
+
+            VStack(spacing: 6) {
+                Text(syncService.catalog?.appSettings.appName ?? "Fluorite")
+                    .font(.system(size: 34, weight: .bold))
+                    .foregroundStyle(inkDark)
+
+                Text("Enter your license key to activate\nthis device.")
+                    .font(.subheadline)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(inkMuted)
+
+                HStack(spacing: 6) {
+                    Text("iPhone · iOS 18.5")
+                        .foregroundStyle(brandPurple)
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text("Device Support")
+                        .foregroundStyle(inkMuted)
+                }
+                .font(.caption.weight(.semibold))
+                .padding(.top, 2)
+            }
+            .opacity(authTitleVisible ? 1 : 0)
+            .offset(y: authTitleVisible ? 0 : 16)
+
+            VStack(alignment: .leading, spacing: 12) {
+                Text("LICENSE KEY")
+                    .font(.caption.weight(.semibold))
+                    .tracking(1.1)
+                    .foregroundStyle(inkMuted)
+
+                HStack {
+                    TextField("FLUORITE-XXXXXX-XXXXXX", text: $licenseKey)
+                        .font(.system(.callout, design: .monospaced))
+                        .foregroundStyle(inkDark)
+                        .textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled()
+
+                    Button("Paste") {
+                        if let copied = UIPasteboard.general.string, !copied.isEmpty {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                licenseKey = copied.trimmingCharacters(in: .whitespacesAndNewlines)
+                            }
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            showToast("Key Pasted")
+                        }
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(brandPurple)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 13)
+                .background(Color(red: 0.96, green: 0.95, blue: 0.99))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(borderTint, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                Button {
+                    authenticateAction()
+                } label: {
+                    ZStack {
+                        LinearGradient(
+                            colors: [brandPurple, brandPurple.opacity(0.76)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .opacity(isAuthenticating ? 0.55 : 1.0)
+
+                        HStack(spacing: 8) {
+                            if isAuthenticating {
+                                ProgressView()
+                                    .tint(.white)
+                                    .scaleEffect(0.85)
+                            }
+                            Text(isAuthenticating ? "AUTHENTICATING..." : "Authenticate")
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .frame(height: 52)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+                .disabled(isAuthenticating)
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    UIApplication.shared.open(telegramChatURL)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "paperplane.fill")
+                            .font(.subheadline.weight(.semibold))
+                        Text("Buy Key")
+                            .font(.subheadline.weight(.bold))
+                        Spacer()
+                        Text(telegramHandleText)
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(brandPurple.opacity(0.10))
+                            .clipShape(Capsule())
+                        Image(systemName: "arrow.up.right")
+                            .font(.caption.weight(.bold))
+                    }
+                    .foregroundStyle(brandPurple)
+                    .padding(.horizontal, 14)
+                    .frame(height: 46)
+                    .background(Color(red: 0.96, green: 0.94, blue: 1.0))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(brandPurple.opacity(0.32), lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(18)
+            .background(cardSurface)
+            .overlay(
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .stroke(borderTint, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .shadow(color: brandPurple.opacity(0.10), radius: 18, y: 8)
+            .padding(.horizontal, 22)
+            .opacity(authCardVisible ? 1 : 0)
+            .scaleEffect(authCardVisible ? 1.0 : 0.975)
+            .offset(y: authCardVisible ? 0 : 22)
+
+            Spacer()
+            Spacer()
+        }
+        .onAppear { triggerAuthOpeningAnimation() }
+        .onDisappear {
+            authLogoVisible = false
+            authTitleVisible = false
+            authCardVisible = false
+        }
+    }
+
+    private func triggerAuthOpeningAnimation() {
+        authLogoVisible = false
+        authTitleVisible = false
+        authCardVisible = false
+        withAnimation(.easeOut(duration: 0.36).delay(0.04)) { authLogoVisible = true }
+        withAnimation(.easeOut(duration: 0.38).delay(0.14)) { authTitleVisible = true }
+        withAnimation(.spring(response: 0.46, dampingFraction: 0.86).delay(0.24)) { authCardVisible = true }
+    }
+
+    private var gamePickerScreen: some View {
+        ZStack(alignment: .bottom) {
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack {
+                        Text(mainNavTab == 0 ? "Pick Your Game" : (mainNavTab == 1 ? "Logs" : "Settings"))
+                            .font(.system(size: 32, weight: .bold))
+                            .foregroundStyle(inkDark)
+
+                        Spacer()
+
+                        if mainNavTab == 1 {
+                            Button {
+                                Task {
+                                    await syncService.syncCatalog(downloadPatches: true)
+                                    ThemeStorage.updateLastCheckNow()
+                                    lastCheckAt = Date()
+                                    if let err = syncService.lastSyncError {
+                                        appendLog("Sync error: \(err)")
+                                        showToast("Sync Failed")
+                                    } else {
+                                        appendLog("Catalog synced")
+                                        showToast("Catalog Synced")
+                                    }
+                                }
+                            } label: {
+                                if syncService.isSyncing {
+                                    ProgressView()
+                                } else {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.headline)
+                                        .foregroundStyle(brandPurple)
+                                }
+                            }
+                        }
+                    }
+
+                    if let catalog = syncService.catalog {
+                        if catalog.servicePaused {
+                            policyNoticeCard(text: "IPA service is currently paused from Yumi Fov Dash.", color: .orange)
+                        } else if !syncService.isBuildAllowed(currentBuild: currentBuildNumber) {
+                            policyNoticeCard(text: "Build \(currentBuildNumber) is below minimum allowed (\(catalog.buildPolicy.minBuild)).", color: .red)
+                        }
+                    }
+
+                    if mainNavTab == 0 {
+                        VStack(alignment: .leading, spacing: 16) {
+                            Text("Select the target application to begin your session.")
+                                .font(.subheadline)
+                                .foregroundStyle(inkMuted)
+
+                            HStack(spacing: 10) {
+                                Image(systemName: "megaphone.fill")
+                                    .foregroundStyle(brandPurple)
+                                Text(syncService.catalog?.appSettings.footerText ?? "Fluorite External Is Best")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(inkDark)
+                                Spacer()
+                            }
+                            .padding(14)
+                            .background(Color(red: 0.94, green: 0.91, blue: 0.99).opacity(0.92))
+                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(borderTint, lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .modifier(StaggeredFadeCardModifier(key: "picker.banner", index: 0, animatedKeys: $animatedCardKeys))
+
+                            ForEach(Array(games.enumerated()), id: \.element.id) { idx, game in
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+                                    selectedGame = game
+                                    selectedTab = game.modules.keys.contains(.aim) ? .aim : .skins
+                                    appendLog("Opened \(game.name)")
+                                } label: {
+                                    HStack(spacing: 14) {
+                                        brandLogoCard(size: 56)
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(game.name).font(.title3.weight(.bold)).foregroundStyle(inkDark)
+                                            Text(game.statusText).font(.caption.weight(.semibold)).foregroundStyle(Color(red: 0.82, green: 0.22, blue: 0.34))
+                                        }
+                                        Spacer()
+                                        Image(systemName: "chevron.right").foregroundStyle(inkMuted)
+                                    }
+                                    .padding(16)
+                                    .background(cardSurface)
+                                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(borderTint, lineWidth: 1))
+                                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                                    .shadow(color: Color.black.opacity(0.04), radius: 10, y: 4)
+                                }
+                                .buttonStyle(.plain)
+                                .modifier(StaggeredFadeCardModifier(key: "picker.game.\(game.bundleID)", index: idx + 1, animatedKeys: $animatedCardKeys))
+                            }
+                        }
+                    } else if mainNavTab == 1 {
+                        VStack(alignment: .leading, spacing: 10) {
+                            if let err = syncService.lastSyncError {
+                                policyNoticeCard(text: "Sync Error: \(err)", color: .red)
+                            }
+                            ForEach(Array(logs.enumerated()), id: \.offset) { idx, entry in
+                                Text(entry)
+                                    .font(.system(.footnote, design: .monospaced))
+                                    .foregroundStyle(inkDark)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(12)
+                                    .background(cardSurface)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                    .modifier(StaggeredFadeCardModifier(key: "logs.row.\(idx)", index: idx, animatedKeys: $animatedCardKeys))
+                            }
+                        }
+                    } else {
+                        settingsTabContent
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 20)
+                .padding(.bottom, 110)
+            }
+
+            floatingMainTabBar.padding(.bottom, 18)
+        }
+    }
+
+    private var settingsTabContent: some View {
+        VStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(AngularGradient(colors: [.red, .yellow, .green, .cyan, .blue, .purple, .red], center: .center))
+                        .frame(width: 28, height: 28)
+                        .overlay(Circle().stroke(Color.white, lineWidth: 2))
+                        .shadow(color: brandPurple.opacity(0.22), radius: 5, y: 2)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("THEME COLOR WHEEL").font(.caption.weight(.bold)).tracking(0.8).foregroundStyle(inkMuted)
+                        Text("Saved: #\(savedThemeColor.toHexString())").font(.caption2.monospaced()).foregroundStyle(brandPurple)
+                    }
+                    Spacer()
+                    ColorPicker("", selection: $draftThemeColor, supportsOpacity: false).labelsHidden()
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        withAnimation(.easeInOut(duration: 0.25)) { savedThemeColor = draftThemeColor }
+                        ThemeStorage.saveColor(draftThemeColor)
+                        appendLog("Saved theme color #\(draftThemeColor.toHexString())")
+                        showToast("Color Saved")
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.circle.fill")
+                            Text("Save Color")
+                        }
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(draftThemeColor)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        let defaultColor = Color(red: 0.46, green: 0.22, blue: 0.68)
+                        draftThemeColor = defaultColor
+                        savedThemeColor = defaultColor
+                        ThemeStorage.saveColor(defaultColor)
+                        showToast("Default Reset")
+                    } label: {
+                        Text("Reset").font(.subheadline.weight(.semibold)).foregroundStyle(inkDark)
+                            .padding(.horizontal, 16).padding(.vertical, 12)
+                            .background(Color(red: 0.95, green: 0.94, blue: 0.99))
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(16).background(cardSurface)
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(borderTint, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .modifier(StaggeredFadeCardModifier(key: "settings.colorwheel", index: 0, animatedKeys: $animatedCardKeys))
+
+            licenseTimeLeftCard
+                .modifier(StaggeredFadeCardModifier(key: "settings.license", index: 1, animatedKeys: $animatedCardKeys))
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                UIApplication.shared.open(telegramChatURL)
+            } label: {
+                HStack(spacing: 14) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous).fill(brandPurple.opacity(0.14)).frame(width: 44, height: 44)
+                        Image(systemName: "paperplane.fill").font(.headline).foregroundStyle(brandPurple)
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("OWNER SUPPORT").font(.caption.weight(.bold)).tracking(0.8).foregroundStyle(inkDark)
+                        Text("Telegram: \(telegramHandleText)").font(.subheadline.weight(.semibold)).foregroundStyle(brandPurple)
+                        Text("Contact the owner if you have a problem").font(.caption).foregroundStyle(inkMuted)
+                    }
+                    Spacer()
+                    Image(systemName: "arrow.up.right").font(.headline.weight(.semibold)).foregroundStyle(brandPurple)
+                }
+                .padding(16).background(cardSurface)
+                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(borderTint, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .modifier(StaggeredFadeCardModifier(key: "settings.support", index: 2, animatedKeys: $animatedCardKeys))
+
+            Button("Sync Remote Catalog Now") {
+                Task {
+                    await syncService.syncCatalog(downloadPatches: true)
+                    ThemeStorage.updateLastCheckNow()
+                    lastCheckAt = Date()
+                    showToast(syncService.lastSyncError == nil ? "Synced" : "Sync Failed")
+                }
+            }
+            .font(.headline).foregroundStyle(brandPurple).frame(maxWidth: .infinity).padding()
+            .background(cardSurface).clipShape(RoundedRectangle(cornerRadius: 16))
+            .modifier(StaggeredFadeCardModifier(key: "settings.sync", index: 3, animatedKeys: $animatedCardKeys))
+
+            Button("Lock / Sign Out Key") {
+                isAuthenticated = false
+                selectedGame = nil
+            }
+            .font(.headline).foregroundStyle(inkDark).frame(maxWidth: .infinity).padding()
+            .background(cardSurface).clipShape(RoundedRectangle(cornerRadius: 16))
+            .modifier(StaggeredFadeCardModifier(key: "settings.lock", index: 4, animatedKeys: $animatedCardKeys))
+        }
+    }
+
+    private var licenseTimeLeftCard: some View {
+        let remaining = max(0, Int(licenseExpiresAt.timeIntervalSince(nowTick)))
+        let days = remaining / 86400
+        let hours = (remaining % 86400) / 3600
+        let minutes = (remaining % 3600) / 60
+        let seconds = remaining % 60
+
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MMM d, yyyy 'at' HH:mm"
+        let expiresText = formatter.string(from: licenseExpiresAt)
+
+        let checkFormatter = DateFormatter()
+        checkFormatter.dateFormat = "MMM d, yyyy 'at' HH:mm:ss"
+        let lastCheckText = checkFormatter.string(from: lastCheckAt)
+
+        return HStack(alignment: .top, spacing: 14) {
+            ZStack {
+                Circle().fill(brandPurple.opacity(0.14)).frame(width: 44, height: 44)
+                Image(systemName: "clock.badge.checkmark").font(.headline).foregroundStyle(brandPurple)
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                Text("LICENSE TIME LEFT").font(.caption.weight(.bold)).tracking(0.8).foregroundStyle(inkMuted)
+                Text("\(days) d \(hours) h \(minutes) m \(seconds) s remaining").font(.system(.headline, design: .monospaced).weight(.bold)).foregroundStyle(inkDark)
+                Text("EXPIRES \(expiresText)").font(.caption2.weight(.semibold)).foregroundStyle(inkMuted)
+                Text("LAST CHECK \(lastCheckText)").font(.caption2.weight(.medium)).foregroundStyle(inkMuted)
+            }
+            Spacer()
+        }
+        .padding(16).background(cardSurface)
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(borderTint, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private func policyNoticeCard(text: String, color: Color) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(color)
+            Text(text).font(.caption.weight(.semibold)).foregroundStyle(inkDark)
+            Spacer()
+        }
+        .padding(12).background(cardSurface)
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(color.opacity(0.45), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func modulePanelScreen(game: FluoriteGameProfile) -> some View {
+        ZStack(alignment: .bottom) {
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            selectedGame = nil
+                        } label: {
+                            Image(systemName: "chevron.left").font(.headline.weight(.semibold)).frame(width: 40, height: 40).background(cardSurface).clipShape(Circle())
+                        }
+                        HStack(spacing: 8) {
+                            brandLogoCard(size: 32)
+                            Text(game.name).font(.headline.weight(.bold))
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 6).background(cardSurface).clipShape(Capsule())
+                        Spacer()
+                        Button {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            Task { await resetAllModules(for: game) }
+                        } label: {
+                            Image(systemName: "arrow.counterclockwise").font(.headline.weight(.semibold)).foregroundStyle(Color(red: 0.72, green: 0.16, blue: 0.25))
+                                .frame(width: 40, height: 40).background(cardSurface).clipShape(Circle())
+                        }
+                    }
+                    .foregroundStyle(inkDark)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("\(selectedTab.rawValue) Modules").font(.title.weight(.bold)).foregroundStyle(.white)
+                        HStack(spacing: 8) {
+                            Circle().fill(syncService.catalog?.servicePaused == true ? Color.orange : Color.green).frame(width: 7, height: 7)
+                            Text(syncService.catalog?.appSettings.appName.uppercased() ?? "FLUORITE")
+                                .font(.caption2.weight(.bold)).padding(.horizontal, 8).padding(.vertical, 3).background(Color.white.opacity(0.18)).clipShape(Capsule())
+                            Text("\(activeCount(for: game)) / \(game.totalModules) ACTIVE")
+                                .font(.caption2.weight(.bold)).foregroundStyle(Color.white.opacity(0.88))
+                        }
+                        .foregroundStyle(.white)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(18)
+                    .background(LinearGradient(colors: [Color(red: 0.18, green: 0.08, blue: 0.30), brandPurple], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .shadow(color: brandPurple.opacity(0.22), radius: 14, y: 6)
+
+                    let items = game.modules[selectedTab] ?? []
+                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                        let cardKey = "mod.\(game.bundleID).\(selectedTab.rawValue).\(item.title)"
+                        moduleCardRow(game: game, item: item)
+                            .modifier(StaggeredFadeCardModifier(key: cardKey, index: idx, animatedKeys: $animatedCardKeys))
+                    }
+                }
+                .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 110)
+            }
+            categoryTabBar.padding(.horizontal, 12).padding(.bottom, 14)
+        }
+    }
+
+    private func moduleCardRow(game: FluoriteGameProfile, item: FluoriteModuleItem) -> some View {
+        let key = "\(game.name).\(selectedTab.rawValue).\(item.title)"
+        let isOn = activeStates[key] ?? false
+        let isPaused = syncService.catalog?.servicePaused == true
+        let matchedPatch = findMatchingPatch(for: game, category: selectedTab, item: item)
+
+        return HStack(spacing: 12) {
+            Image(systemName: item.icon)
+                .font(.title3).foregroundStyle(isOn ? .white : brandPurple)
+                .frame(width: 46, height: 46)
+                .background(isOn ? AnyShapeStyle(LinearGradient(colors: [brandPurple, brandPurple.opacity(0.75)], startPoint: .topLeading, endPoint: .bottomTrailing)) : AnyShapeStyle(Color(red: 0.94, green: 0.92, blue: 0.99)))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .animation(.easeInOut(duration: 0.25), value: isOn)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.title).font(.headline).foregroundStyle(inkDark)
+                HStack(spacing: 6) {
+                    Text(matchedPatch != nil ? "Remote Patch Ready" : item.subtitle).font(.caption).foregroundStyle(inkMuted)
+                    Text(matchedPatch?.statusText ?? item.badge)
+                        .font(.system(size: 10, weight: .bold)).padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(item.isLocked ? Color.gray.opacity(0.18) : Color.green.opacity(0.16))
+                        .foregroundStyle(item.isLocked ? inkMuted : Color.green.opacity(0.85))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+            }
+            Spacer()
+            Toggle("", isOn: Binding(
+                get: { isOn },
+                set: { newValue in
+                    guard !item.isLocked else { showToast("\(item.title) Locked"); return }
+                    guard !isPaused else { showToast("Service Paused"); return }
+                    UIImpactFeedbackGenerator(style: newValue ? .medium : .light).impactOccurred()
+                    Task { await handleModuleToggle(game: game, category: selectedTab, item: item, key: key, enable: newValue) }
+                }
+            ))
+            .labelsHidden().tint(brandPurple).disabled(item.isLocked || isPaused)
+        }
+        .padding(14).background(cardSurface)
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(isOn ? brandPurple.opacity(0.45) : borderTint, lineWidth: isOn ? 1.4 : 1))
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .modifier(ActivePulseGlowModifier(isActive: isOn, tint: brandPurple))
+    }
+
+    // MARK: - Strict Patch Matching, Container Resolution & BackupCenter Integration
+
+    private func normalizeMatchKey(_ value: String) -> String {
+        value.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
+    private func findMatchingPatch(
+        for game: FluoriteGameProfile,
+        category: FluoriteCategory,
+        item: FluoriteModuleItem
+    ) -> RemotePatchItem? {
+        guard let patches = syncService.catalog?.patches, !patches.isEmpty else { return nil }
+        let targetItem = normalizeMatchKey(item.title)
+        let targetCat = normalizeMatchKey(category.rawValue)
+
+        let bundleMatches = patches.filter {
+            $0.bundleId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == game.bundleID.lowercased()
+        }
+        let pool = bundleMatches.isEmpty ? patches : bundleMatches
+
+        if let exactCat = pool.first(where: {
+            let pCat = normalizeMatchKey($0.category)
+            let pId = normalizeMatchKey($0.id)
+            let pName = normalizeMatchKey($0.name)
+            return pCat == targetCat && (pId == targetItem || pName == targetItem)
+        }) { return exactCat }
+
+        if let exact = pool.first(where: {
+            let pId = normalizeMatchKey($0.id)
+            let pName = normalizeMatchKey($0.name)
+            return pId == targetItem || pName == targetItem
+        }) { return exact }
+
+        if category != .antenna {
+            if let catMatch = pool.first(where: {
+                let pCat = normalizeMatchKey($0.category)
+                let pId = normalizeMatchKey($0.id)
+                let pName = normalizeMatchKey($0.name)
+                let hasAntenna = pId.contains("antenna") || pName.contains("antenna")
+                return !hasAntenna && pCat == targetCat && (pName == targetItem || pId == targetItem)
+            }) { return catMatch }
+        }
+        return nil
+    }
+
+    private func handleModuleToggle(
+        game: FluoriteGameProfile,
+        category: FluoriteCategory,
+        item: FluoriteModuleItem,
+        key: String,
+        enable: Bool
+    ) async {
+        if enable {
+            guard let patch = findMatchingPatch(for: game, category: category, item: item) else {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { activeStates[key] = true }
+                showToast("\(item.title) Done")
+                appendLog("\(item.title) Done (local)")
+                return
+            }
+
+            do {
+                let fileURL = try await syncService.downloadAndVerify(patch: patch)
+                let summary = try applyPatchFile(fileURL, for: patch, fallbackBundleID: game.bundleID)
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { activeStates[key] = true }
+                appliedPatchByModuleKey[key] = patch
+                let shaShort = String(patch.sha256.prefix(8))
+                showToast("\(item.title) Done")
+                appendLog("\(item.title) [\(patch.id) | sha:\(shaShort)] -> \(summary)")
+            } catch {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { activeStates[key] = false }
+                appliedPatchByModuleKey.removeValue(forKey: key)
+                showToast("\(item.title) Failed")
+                appendLog("Failed \(item.title): \(error.localizedDescription)")
+            }
+        } else {
+            let patch = appliedPatchByModuleKey[key] ?? findMatchingPatch(for: game, category: category, item: item)
+            if let patch {
+                let summary = restorePatch(for: patch, fallbackBundleID: game.bundleID)
+                let shaShort = String(patch.sha256.prefix(8))
+                appendLog("\(item.title) [\(patch.id) | sha:\(shaShort)] -> \(summary)")
+            } else {
+                appendLog("\(item.title) Restored")
+            }
+            appliedPatchByModuleKey.removeValue(forKey: key)
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { activeStates[key] = false }
+            showToast("\(item.title) Restored")
+        }
+    }
+
+    private func resetAllModules(for game: FluoriteGameProfile) async {
+        let keysToReset = activeStates.keys.filter { $0.hasPrefix("\(game.name).") && (activeStates[$0] ?? false) }
+        for key in keysToReset {
+            if let patch = appliedPatchByModuleKey[key] {
+                let summary = restorePatch(for: patch, fallbackBundleID: game.bundleID)
+                appendLog("Reset \(key) -> \(summary)")
+            }
+            appliedPatchByModuleKey.removeValue(forKey: key)
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { activeStates[key] = false }
+        }
+        showToast("All Modules Reset")
+        appendLog("Reset all modules for \(game.name)")
+    }
+
+    private func resolvedTargetPaths(for patch: RemotePatchItem, fallbackBundleID: String) -> [String] {
+        let fm = FileManager.default
+        let ownDocsURL = fm.urls(for: .documentDirectory, in: .userDomainMask).first
+        let rawBundleID = patch.bundleId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveBundleID = rawBundleID.isEmpty ? fallbackBundleID : rawBundleID
+        let containerRootPath: String? = effectiveBundleID.isEmpty ? nil : ContainerStore.resolveAppContainerPath(bundleID: effectiveBundleID)
+
+        let rawTargets = [patch.targetPath1, patch.targetPath2]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        var resolved: [String] = []
+        for raw in rawTargets {
+            if raw.hasPrefix("/") {
+                resolved.append(URL(fileURLWithPath: raw).standardizedFileURL.path)
+                continue
+            }
+            let normalized = raw.replacingOccurrences(of: "\\", with: "/")
+            let lower = normalized.lowercased()
+            if let containerRootPath {
+                if lower.hasPrefix("documents/") {
+                    let relative = String(normalized.dropFirst("documents/".count))
+                    resolved.append(URL(fileURLWithPath: containerRootPath, isDirectory: true).appendingPathComponent("Documents", isDirectory: true).appendingPathComponent(relative).standardizedFileURL.path)
+                } else {
+                    resolved.append(URL(fileURLWithPath: containerRootPath, isDirectory: true).appendingPathComponent(normalized).standardizedFileURL.path)
+                }
+                continue
+            }
+            if lower.hasPrefix("documents/"), let ownDocsURL {
+                let relative = String(normalized.dropFirst("documents/".count))
+                resolved.append(ownDocsURL.appendingPathComponent(relative).standardizedFileURL.path)
+            }
+        }
+
+        var unique: [String] = []
+        var seen = Set<String>()
+        for path in resolved where seen.insert(path).inserted { unique.append(path) }
+        return unique
+    }
+
+    private func resolvedTargetURLs(for patch: RemotePatchItem, fallbackBundleID: String) -> [URL] {
+        resolvedTargetPaths(for: patch, fallbackBundleID: fallbackBundleID).map { URL(fileURLWithPath: $0) }
+    }
+
+    private func stagedPatchDirectory(for patch: RemotePatchItem, fallbackBundleID: String) -> URL {
+        let fm = FileManager.default
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
+        let safeBundle = patch.bundleId.isEmpty ? fallbackBundleID : patch.bundleId
+        let safePatchId = patch.id.unicodeScalars
+            .map { CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_.")).contains($0) ? Character($0) : "_" }
+            .reduce("") { $0 + String($1) }
+        return docs.appendingPathComponent("YumiFovCache/staged/\(safeBundle)/\(safePatchId)", isDirectory: true)
+    }
+
+    @discardableResult
+    private func applyPatchFile(_ fileURL: URL, for patch: RemotePatchItem, fallbackBundleID: String) throws -> String {
+        let fm = FileManager.default
+        let targets = resolvedTargetURLs(for: patch, fallbackBundleID: fallbackBundleID)
+        var replacedCount = 0
+        var replaceErrors: [String] = []
+
+        for targetURL in targets where fm.fileExists(atPath: targetURL.path) {
+            do {
+                _ = try FileReplacementService.replace(target: targetURL, with: fileURL, fileManager: fm)
+                replacedCount += 1
+            } catch {
+                replaceErrors.append("\(targetURL.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+
+        let stagedDir = stagedPatchDirectory(for: patch, fallbackBundleID: fallbackBundleID)
+        try fm.createDirectory(at: stagedDir, withIntermediateDirectories: true)
+        let stagedName = targets.first?.lastPathComponent ?? fileURL.lastPathComponent
+        let stagedURL = stagedDir.appendingPathComponent(stagedName)
+        if fm.fileExists(atPath: stagedURL.path) { try fm.removeItem(at: stagedURL) }
+        try fm.copyItem(at: fileURL, to: stagedURL)
+
+        if !replaceErrors.isEmpty { return "Staged \(patch.name); replace failed: \(replaceErrors.joined(separator: "; "))" }
+        if replacedCount > 0 { return "Replaced \(replacedCount) target file(s) for \(patch.name)." }
+        if !targets.isEmpty { return "Target file not found; staged \(patch.name) locally." }
+        return "Staged \(patch.name) locally."
+    }
+
+    @discardableResult
+    private func restorePatch(for patch: RemotePatchItem, fallbackBundleID: String) -> String {
+        let fm = FileManager.default
+        let targetPaths = Set(resolvedTargetPaths(for: patch, fallbackBundleID: fallbackBundleID))
+        let backupCenter = BackupCenter.shared
+        let allRecords = backupCenter.records()
+        var restoredCount = 0
+        var restoreErrors: [String] = []
+
+        for path in targetPaths {
+            let matching = allRecords.filter { URL(fileURLWithPath: $0.targetPath).standardizedFileURL.path == path }
+            let candidate = matching.filter { $0.kind == .original }.sorted { $0.createdAt < $1.createdAt }.first
+                ?? matching.sorted { $0.createdAt > $1.createdAt }.first
+            if let record = candidate {
+                do {
+                    try backupCenter.restore(record)
+                    restoredCount += 1
+                } catch {
+                    restoreErrors.append("\(URL(fileURLWithPath: path).lastPathComponent): \(error.localizedDescription)")
+                }
+            }
+        }
+
+        let stagedDir = stagedPatchDirectory(for: patch, fallbackBundleID: fallbackBundleID)
+        try? fm.removeItem(at: stagedDir)
+
+        if !restoreErrors.isEmpty { return "Restore partial/failed: \(restoreErrors.joined(separator: "; "))" }
+        if restoredCount > 0 { return "Restored \(restoredCount) target file(s) from BackupCenter." }
+        return "Restored \(patch.name) (staged cache cleared)."
+    }
+
+    private var floatingMainTabBar: some View {
+        HStack(spacing: 28) {
+            tabButton(title: "Games", icon: "gamecontroller.fill", active: mainNavTab == 0) { withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { mainNavTab = 0 } }
+            tabButton(title: "Logs", icon: "doc.text.fill", active: mainNavTab == 1) { withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { mainNavTab = 1 } }
+            tabButton(title: "Settings", icon: "slider.horizontal.3", active: mainNavTab == 2) { withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { mainNavTab = 2 } }
+        }
+        .padding(.horizontal, 28).padding(.vertical, 12).background(cardSurface)
+        .overlay(Capsule().stroke(borderTint, lineWidth: 1)).clipShape(Capsule())
+        .shadow(color: brandPurple.opacity(0.14), radius: 18, y: 7)
+    }
+
+    private var categoryTabBar: some View {
+        HStack(spacing: 4) {
+            ForEach(FluoriteCategory.allCases) { cat in
+                let active = selectedTab == cat
+                Button {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) { selectedTab = cat }
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: cat.icon).font(.callout.weight(.semibold)).scaleEffect(active ? 1.08 : 1.0)
+                        Text(cat.rawValue).font(.caption2.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity).padding(.vertical, 9)
+                    .foregroundStyle(active ? brandPurple : inkMuted)
+                    .background(active ? brandPurple.opacity(0.14) : Color.clear)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(6).background(cardSurface)
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(borderTint, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .shadow(color: brandPurple.opacity(0.14), radius: 18, y: 7)
+    }
+
+    private func tabButton(title: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            action()
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: icon).font(.callout).scaleEffect(active ? 1.08 : 1.0)
+                Text(title).font(.caption2.weight(.semibold))
+            }
+            .foregroundStyle(active ? brandPurple : inkMuted)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func brandLogoCard(size: CGFloat) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.26, style: .continuous).fill(Color.white)
+                .overlay(RoundedRectangle(cornerRadius: size * 0.26, style: .continuous).stroke(borderTint, lineWidth: 1))
+                .shadow(color: brandPurple.opacity(0.10), radius: 10, y: 4)
+
+            if let logo = resolveBrandLogo() {
+                Image(uiImage: logo).resizable().scaledToFill()
+                    .frame(width: size * 0.80, height: size * 0.80)
+                    .clipShape(RoundedRectangle(cornerRadius: size * 0.20, style: .continuous))
+            } else {
+                Image(systemName: "sparkles.rectangle.stack.fill").font(.system(size: size * 0.42))
+                    .foregroundStyle(LinearGradient(colors: [brandPurple, Color.indigo], startPoint: .topLeading, endPoint: .bottomTrailing))
+            }
+        }
+        .frame(width: size, height: size)
+    }
+
+    private func resolveBrandLogo() -> UIImage? {
+        UIImage(named: "samiffz")
+            ?? UIImage(named: "FluoriteLogo")
+            ?? UIImage(named: "YumiLogo")
+            ?? UIImage(named: "AppIcon")
+    }
+
+    private func toastPill(text: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+            Text(text).font(.footnote.weight(.semibold)).foregroundStyle(.white)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .background(Color(red: 0.11, green: 0.12, blue: 0.16)).clipShape(Capsule())
+        .shadow(color: Color.black.opacity(0.22), radius: 14, y: 6)
+    }
+
+    private func activeCount(for game: FluoriteGameProfile) -> Int {
+        let prefix = "\(game.name)."
+        return activeStates.filter { $0.key.hasPrefix(prefix) && $0.value }.count
+    }
+
+    private func authenticateAction() {
+        isAuthenticating = true
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+            ThemeStorage.updateLastCheckNow()
+            lastCheckAt = Date()
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
+                isAuthenticating = false
+                isAuthenticated = true
+            }
+            appendLog("Authenticated key: \(licenseKey.isEmpty ? "DEMO" : licenseKey)")
+        }
+    }
+
+    private func showToast(_ text: String) {
+        toastWorkItem?.cancel()
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) { toastMessage = text }
+        let item = DispatchWorkItem { withAnimation(.easeInOut(duration: 0.25)) { toastMessage = nil } }
+        toastWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: item)
+    }
+
+    private func appendLog(_ line: String) {
+        logs.insert(line, at: 0)
+    }
+}
+
+struct FluoriteBackgroundView: View {
+    let accentColor: Color
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            ZStack {
+                LinearGradient(
+                    colors: [Color(red: 0.96, green: 0.94, blue: 1.0), accentColor.opacity(0.14), Color(red: 0.95, green: 0.93, blue: 1.0)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                Canvas { context, size in
+                    for i in 0..<14 {
+                        let fi = Double(i)
+                        let x = ((sin(t * 0.25 + fi * 1.3) * 0.5 + 0.5) * size.width)
+                        let y = ((cos(t * 0.19 + fi * 0.9) * 0.5 + 0.5) * size.height)
+                        let radius = CGFloat(26 + (i % 4) * 16)
+                        context.fill(Path(ellipseIn: CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)), with: .color(accentColor.opacity(0.065)))
+                    }
+                    for i in 0..<18 {
+                        let fi = Double(i)
+                        let x = ((cos(t * 0.32 + fi * 1.7) * 0.5 + 0.5) * size.width)
+                        let y = ((sin(t * 0.27 + fi * 2.1) * 0.5 + 0.5) * size.height)
+                        let side = CGFloat(8 + (i % 3) * 4)
+                        var transform = CGAffineTransform.identity
+                        transform = transform.translatedBy(x: x, y: y)
+                        transform = transform.rotated(by: Angle.radians(t * 0.4 + fi).radians)
+                        context.fill(Path(CGRect(x: -side / 2, y: -side / 2, width: side, height: side)).applying(transform), with: .color(accentColor.opacity(0.16)))
+                    }
+                }
+            }
+        }
+    }
+}
