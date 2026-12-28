@@ -258,6 +258,14 @@ final class CatalogSyncService: ObservableObject {
     }
 }
 
+private enum YumiVioletPalette {
+    static let voidStart = Color(red: 0.05, green: 0.03, blue: 0.11)
+    static let voidEnd = Color(red: 0.12, green: 0.05, blue: 0.24)
+    static let cardFill = Color(red: 0.11, green: 0.07, blue: 0.20).opacity(0.88)
+    static let chromeLavender = Color(red: 0.78, green: 0.72, blue: 0.99)
+    static let neonViolet = Color(red: 0.58, green: 0.34, blue: 0.98)
+}
+
 struct ContentView: View {
     @StateObject private var syncService = CatalogSyncService.shared
     @State private var enabledPatchIDs: Set<String> = []
@@ -273,104 +281,217 @@ struct ContentView: View {
     }
 
     var body: some View {
-        Group {
-            if #available(iOS 16.0, *) {
-                NavigationStack {
-                    contentList
+        ZStack {
+            LinearGradient(
+                colors: [YumiVioletPalette.voidStart, YumiVioletPalette.voidEnd],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                headerBar
+
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 14) {
+                        policyBannerIfNeeded
+                        patchesSection
+                        if !statusBanner.isEmpty {
+                            statusCard
+                        }
+                        if let err = syncService.lastSyncError {
+                            errorCard(err)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 24)
                 }
-            } else {
-                NavigationView {
-                    contentList
+
+                footerBar
+            }
+        }
+        .preferredColorScheme(.dark)
+        .task {
+            await syncService.syncCatalog(downloadPatches: true)
+        }
+    }
+
+    private var headerBar: some View {
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(appSettings?.channelHandle ?? "@samiffx")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(YumiVioletPalette.chromeLavender)
+                Text(appSettings?.appName ?? "Yumi Fov")
+                    .font(.title2.bold())
+                    .foregroundColor(.white)
+            }
+
+            Spacer()
+
+            Button {
+                Task { await syncService.syncCatalog(downloadPatches: true) }
+            } label: {
+                ZStack {
+                    Circle()
+                        .fill(YumiVioletPalette.cardFill)
+                        .frame(width: 40, height: 40)
+                        .overlay(
+                            Circle()
+                                .stroke(YumiVioletPalette.chromeLavender.opacity(0.45), lineWidth: 1)
+                        )
+                    if syncService.isSyncing {
+                        ProgressView()
+                            .tint(YumiVioletPalette.chromeLavender)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .foregroundColor(YumiVioletPalette.chromeLavender)
+                    }
                 }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 8)
+    }
+
+    @ViewBuilder
+    private var policyBannerIfNeeded: some View {
+        if let catalog = syncService.catalog {
+            if catalog.servicePaused {
+                infoCard(
+                    title: "SERVICE PAUSED",
+                    message: "IPA service is currently paused from Yumi Fov Dash.",
+                    tint: .orange
+                )
+            } else if !syncService.isBuildAllowed(currentBuild: currentBuildNumber) {
+                infoCard(
+                    title: "BUILD OUTDATED",
+                    message: "Build \(currentBuildNumber) is below minimum allowed (\(catalog.buildPolicy.minBuild)).",
+                    tint: .red
+                )
             }
         }
     }
 
-    private var contentList: some View {
-        List {
-            if let catalog = syncService.catalog {
-                if catalog.servicePaused {
-                    Section {
-                        Text("IPA service is currently paused from Yumi Fov Dash.")
-                            .foregroundColor(.orange)
-                    }
-                } else if !syncService.isBuildAllowed(currentBuild: currentBuildNumber) {
-                    Section {
-                        Text("Build \(currentBuildNumber) is below minimum allowed (\(catalog.buildPolicy.minBuild)).")
-                            .foregroundColor(.red)
-                    }
-                }
-            }
+    private var patchesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("REMOTE PATCHES")
+                .font(.caption.weight(.bold))
+                .tracking(1.1)
+                .foregroundColor(YumiVioletPalette.chromeLavender.opacity(0.85))
 
-            Section("Remote Patches") {
-                if let patches = syncService.catalog?.patches, !patches.isEmpty {
-                    ForEach(patches) { patch in
-                        Toggle(isOn: bindingForPatch(patch)) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack {
-                                    Text(patch.name).font(.headline)
-                                    Text(patch.statusText)
-                                        .font(.caption2)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color.secondary.opacity(0.18))
-                                        .clipShape(Capsule())
-                                }
-                                Text("\(patch.game) • v\(patch.version)")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                        }
-                        .disabled(syncService.catalog?.servicePaused == true)
-                    }
-                } else {
-                    Text("No active patches available.")
-                        .foregroundColor(.secondary)
+            if let patches = syncService.catalog?.patches, !patches.isEmpty {
+                ForEach(patches) { patch in
+                    patchRowCard(patch)
                 }
-            }
-
-            if !statusBanner.isEmpty {
-                Section("Status") {
-                    Text(statusBanner).font(.footnote)
-                }
-            }
-
-            if let err = syncService.lastSyncError {
-                Section("Sync Error") {
-                    Text(err).font(.footnote).foregroundColor(.red)
-                }
+            } else {
+                infoCard(
+                    title: "NO PATCHES",
+                    message: "No active patches available.",
+                    tint: YumiVioletPalette.chromeLavender
+                )
             }
         }
-        .navigationTitle(appSettings?.appName ?? "Yumi Fov")
-        .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                Text(appSettings?.channelHandle ?? "@samiffx")
+    }
+
+    private func patchRowCard(_ patch: RemotePatchItem) -> some View {
+        let isOn = enabledPatchIDs.contains(patch.id)
+        let isPaused = syncService.catalog?.servicePaused == true
+
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(patch.name)
+                        .font(.headline)
+                        .foregroundColor(.white)
+                    Text(patch.statusText)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(YumiVioletPalette.chromeLavender)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(YumiVioletPalette.neonViolet.opacity(0.28))
+                        .clipShape(Capsule())
+                }
+                Text("\(patch.game) • v\(patch.version)")
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.white.opacity(0.68))
             }
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button {
-                    Task { await syncService.syncCatalog(downloadPatches: true) }
-                } label: {
-                    if syncService.isSyncing {
-                        ProgressView()
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                }
-            }
+
+            Spacer()
+
+            Toggle("", isOn: bindingForPatch(patch))
+                .labelsHidden()
+                .tint(YumiVioletPalette.neonViolet)
+                .disabled(isPaused)
         }
-        .safeAreaInset(edge: .bottom) {
-            Text(appSettings?.footerText ?? "Yumi Fov • READY")
-                .font(.caption2)
-                .foregroundColor(.secondary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .background(.ultraThinMaterial)
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(YumiVioletPalette.cardFill)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(
+                            isOn
+                                ? YumiVioletPalette.chromeLavender.opacity(0.85)
+                                : Color.white.opacity(0.10),
+                            lineWidth: isOn ? 1.4 : 1
+                        )
+                )
+        )
+        .shadow(
+            color: isOn ? YumiVioletPalette.neonViolet.opacity(0.35) : .clear,
+            radius: 12,
+            y: 4
+        )
+    }
+
+    private var statusCard: some View {
+        infoCard(
+            title: "STATUS",
+            message: statusBanner,
+            tint: YumiVioletPalette.chromeLavender
+        )
+    }
+
+    private func errorCard(_ err: String) -> some View {
+        infoCard(
+            title: "SYNC ERROR",
+            message: err,
+            tint: Color(red: 1.0, green: 0.42, blue: 0.45)
+        )
+    }
+
+    private func infoCard(title: String, message: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.caption2.weight(.bold))
+                .tracking(1)
+                .foregroundColor(tint)
+            Text(message)
+                .font(.footnote)
+                .foregroundColor(.white.opacity(0.9))
         }
-        .task {
-            await syncService.syncCatalog(downloadPatches: true)
-        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(YumiVioletPalette.cardFill)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(tint.opacity(0.35), lineWidth: 1)
+                )
+        )
+    }
+
+    private var footerBar: some View {
+        Text(appSettings?.footerText ?? "Yumi Fov • READY")
+            .font(.caption2.weight(.medium))
+            .foregroundColor(YumiVioletPalette.chromeLavender.opacity(0.8))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(YumiVioletPalette.voidStart.opacity(0.9))
     }
 
     private func bindingForPatch(_ patch: RemotePatchItem) -> Binding<Bool> {
