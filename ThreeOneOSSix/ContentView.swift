@@ -300,6 +300,76 @@ struct FluoriteGameProfile: Identifiable {
     let modules: [FluoriteCategory: [FluoriteModuleItem]]
 }
 
+// MARK: - Theme Persistence Helpers
+
+private enum ThemeStorage {
+    static let hexKey = "fluorite_saved_theme_hex_v1"
+    static let expiresKey = "fluorite_license_expires_epoch_v1"
+    static let lastCheckKey = "fluorite_license_last_check_epoch_v1"
+    static let defaultHex = "7538AD"
+
+    static func loadSavedColor() -> Color {
+        let hex = UserDefaults.standard.string(forKey: hexKey) ?? defaultHex
+        return Color(hex: hex) ?? Color(red: 0.46, green: 0.22, blue: 0.68)
+    }
+
+    static func saveColor(_ color: Color) {
+        UserDefaults.standard.set(color.toHexString(), forKey: hexKey)
+    }
+
+    static func loadExpiryDate() -> Date {
+        let saved = UserDefaults.standard.double(forKey: expiresKey)
+        if saved > 0 {
+            return Date(timeIntervalSince1970: saved)
+        }
+        let expiry = Date().addingTimeInterval(30 * 86400)
+        UserDefaults.standard.set(expiry.timeIntervalSince1970, forKey: expiresKey)
+        return expiry
+    }
+
+    static func loadLastCheckDate() -> Date {
+        let saved = UserDefaults.standard.double(forKey: lastCheckKey)
+        if saved > 0 {
+            return Date(timeIntervalSince1970: saved)
+        }
+        let now = Date()
+        UserDefaults.standard.set(now.timeIntervalSince1970, forKey: lastCheckKey)
+        return now
+    }
+
+    static func updateLastCheckNow() {
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastCheckKey)
+    }
+}
+
+private extension Color {
+    init?(hex: String) {
+        let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        guard cleaned.count == 6, let intVal = UInt64(cleaned, radix: 16) else { return nil }
+        let r = Double((intVal >> 16) & 0xFF) / 255.0
+        let g = Double((intVal >> 8) & 0xFF) / 255.0
+        let b = Double(intVal & 0xFF) / 255.0
+        self.init(red: r, green: g, blue: b)
+    }
+
+    func toHexString() -> String {
+        let ui = UIColor(self)
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        guard ui.getRed(&r, green: &g, blue: &b, alpha: &a) else {
+            return ThemeStorage.defaultHex
+        }
+        return String(
+            format: "%02X%02X%02X",
+            Int(max(0, min(255, r * 255))),
+            Int(max(0, min(255, g * 255))),
+            Int(max(0, min(255, b * 255)))
+        )
+    }
+}
+
 // MARK: - Premium Motion Modifiers (Blink-Free Session Fade)
 
 private struct StaggeredFadeCardModifier: ViewModifier {
@@ -380,6 +450,15 @@ struct ContentView: View {
     @State private var mainNavTab = 0
     @State private var logs: [String] = ["Session initialized", "Device support verified"]
 
+    // Saved Theme Color (persisted via UserDefaults)
+    @State private var savedThemeColor: Color = ThemeStorage.loadSavedColor()
+    @State private var draftThemeColor: Color = ThemeStorage.loadSavedColor()
+
+    // License timer states
+    @State private var licenseExpiresAt: Date = ThemeStorage.loadExpiryDate()
+    @State private var lastCheckAt: Date = ThemeStorage.loadLastCheckDate()
+    @State private var nowTick: Date = Date()
+
     // Login page staged opening states
     @State private var authLogoVisible = false
     @State private var authTitleVisible = false
@@ -387,9 +466,29 @@ struct ContentView: View {
 
     private let inkDark = Color(red: 0.11, green: 0.09, blue: 0.18)
     private let inkMuted = Color(red: 0.36, green: 0.34, blue: 0.45)
-    private let brandPurple = Color(red: 0.46, green: 0.22, blue: 0.68)
     private let cardSurface = Color.white.opacity(0.95)
-    private let borderTint = Color(red: 0.52, green: 0.36, blue: 0.72).opacity(0.22)
+
+    private var brandPurple: Color { savedThemeColor }
+    private var borderTint: Color { savedThemeColor.opacity(0.24) }
+
+    private var telegramChatURL: URL {
+        let raw = syncService.catalog?.appSettings.channelUrl ?? "https://t.me/IOS_NAHID"
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("http") {
+            return URL(string: trimmed) ?? URL(string: "https://t.me/IOS_NAHID")!
+        }
+        let handle = trimmed.replacingOccurrences(of: "@", with: "")
+        return URL(string: "https://t.me/\(handle)") ?? URL(string: "https://t.me/IOS_NAHID")!
+    }
+
+    private var telegramHandleText: String {
+        let handle = syncService.catalog?.appSettings.channelHandle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !handle.isEmpty {
+            return handle.hasPrefix("@") ? handle : "@\(handle)"
+        }
+        let last = telegramChatURL.lastPathComponent
+        return last.isEmpty ? "@IOS_NAHID" : "@\(last)"
+    }
 
     private var currentBuildNumber: Int {
         let raw = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
@@ -453,7 +552,7 @@ struct ContentView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            FluoriteBackgroundView()
+            FluoriteBackgroundView(accentColor: savedThemeColor)
                 .ignoresSafeArea()
 
             if !isAuthenticated {
@@ -485,16 +584,21 @@ struct ContentView: View {
             guard !hasSyncedOnce else { return }
             hasSyncedOnce = true
             await syncService.syncCatalog(downloadPatches: true)
+            ThemeStorage.updateLastCheckNow()
+            lastCheckAt = Date()
             if let err = syncService.lastSyncError {
                 appendLog("Sync error: \(err)")
             } else if let count = syncService.catalog?.patches.count {
                 appendLog("Catalog synced (\(count) patches)")
             }
         }
+        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { date in
+            nowTick = date
+        }
     }
 
     private var authScreen: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 16) {
             Spacer()
 
             brandLogoCard(size: 88)
@@ -566,8 +670,8 @@ struct ContentView: View {
                     ZStack {
                         LinearGradient(
                             colors: [
-                                Color(red: 0.44, green: 0.24, blue: 0.63),
-                                Color(red: 0.58, green: 0.36, blue: 0.74)
+                                brandPurple,
+                                brandPurple.opacity(0.76)
                             ],
                             startPoint: .leading,
                             endPoint: .trailing
@@ -589,6 +693,37 @@ struct ContentView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
                 .disabled(isAuthenticating)
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    UIApplication.shared.open(telegramChatURL)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "paperplane.fill")
+                            .font(.subheadline.weight(.semibold))
+                        Text("Buy Key")
+                            .font(.subheadline.weight(.bold))
+                        Spacer()
+                        Text(telegramHandleText)
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(brandPurple.opacity(0.10))
+                            .clipShape(Capsule())
+                        Image(systemName: "arrow.up.right")
+                            .font(.caption.weight(.bold))
+                    }
+                    .foregroundStyle(brandPurple)
+                    .padding(.horizontal, 14)
+                    .frame(height: 46)
+                    .background(Color(red: 0.96, green: 0.94, blue: 1.0))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(brandPurple.opacity(0.32), lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
             }
             .padding(18)
             .background(cardSurface)
@@ -597,7 +732,7 @@ struct ContentView: View {
                     .stroke(borderTint, lineWidth: 1)
             )
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .shadow(color: Color.purple.opacity(0.08), radius: 18, y: 8)
+            .shadow(color: brandPurple.opacity(0.10), radius: 18, y: 8)
             .padding(.horizontal, 22)
             .opacity(authCardVisible ? 1 : 0)
             .scaleEffect(authCardVisible ? 1.0 : 0.975)
@@ -647,6 +782,8 @@ struct ContentView: View {
                             Button {
                                 Task {
                                     await syncService.syncCatalog(downloadPatches: true)
+                                    ThemeStorage.updateLastCheckNow()
+                                    lastCheckAt = Date()
                                     if let err = syncService.lastSyncError {
                                         appendLog("Sync error: \(err)")
                                         showToast("Sync Failed")
@@ -757,33 +894,7 @@ struct ContentView: View {
                             }
                         }
                     } else {
-                        VStack(spacing: 12) {
-                            Button("Sync Remote Catalog Now") {
-                                Task {
-                                    await syncService.syncCatalog(downloadPatches: true)
-                                    showToast(syncService.lastSyncError == nil ? "Synced" : "Sync Failed")
-                                }
-                            }
-                            .font(.headline)
-                            .foregroundStyle(brandPurple)
-                            .frame(maxWidth: .infinity)
-                            .padding()
-                            .background(cardSurface)
-                            .clipShape(RoundedRectangle(cornerRadius: 16))
-                            .modifier(StaggeredFadeCardModifier(key: "settings.sync", index: 0, animatedKeys: $animatedCardKeys))
-
-                            Button("Lock / Sign Out Key") {
-                                isAuthenticated = false
-                                selectedGame = nil
-                            }
-                            .font(.headline)
-                            .foregroundStyle(inkDark)
-                            .frame(maxWidth: .infinity)
-                            .padding()
-                            .background(cardSurface)
-                            .clipShape(RoundedRectangle(cornerRadius: 16))
-                            .modifier(StaggeredFadeCardModifier(key: "settings.lock", index: 1, animatedKeys: $animatedCardKeys))
-                        }
+                        settingsTabContent
                     }
                 }
                 .padding(.horizontal, 18)
@@ -794,6 +905,222 @@ struct ContentView: View {
             floatingMainTabBar
                 .padding(.bottom, 18)
         }
+    }
+
+    private var settingsTabContent: some View {
+        VStack(spacing: 14) {
+            // Color Wheel + Save Theme Card
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(
+                            AngularGradient(
+                                colors: [.red, .yellow, .green, .cyan, .blue, .purple, .red],
+                                center: .center
+                            )
+                        )
+                        .frame(width: 28, height: 28)
+                        .overlay(Circle().stroke(Color.white, lineWidth: 2))
+                        .shadow(color: brandPurple.opacity(0.22), radius: 5, y: 2)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("THEME COLOR WHEEL")
+                            .font(.caption.weight(.bold))
+                            .tracking(0.8)
+                            .foregroundStyle(inkMuted)
+                        Text("Saved: #\(savedThemeColor.toHexString())")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(brandPurple)
+                    }
+
+                    Spacer()
+
+                    ColorPicker("", selection: $draftThemeColor, supportsOpacity: false)
+                        .labelsHidden()
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            savedThemeColor = draftThemeColor
+                        }
+                        ThemeStorage.saveColor(draftThemeColor)
+                        appendLog("Saved theme color #\(draftThemeColor.toHexString())")
+                        showToast("Color Saved")
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.circle.fill")
+                            Text("Save Color")
+                        }
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(draftThemeColor)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        let defaultColor = Color(red: 0.46, green: 0.22, blue: 0.68)
+                        draftThemeColor = defaultColor
+                        savedThemeColor = defaultColor
+                        ThemeStorage.saveColor(defaultColor)
+                        showToast("Default Reset")
+                    } label: {
+                        Text("Reset")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(inkDark)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                            .background(Color(red: 0.95, green: 0.94, blue: 0.99))
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(16)
+            .background(cardSurface)
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .stroke(borderTint, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .modifier(StaggeredFadeCardModifier(key: "settings.colorwheel", index: 0, animatedKeys: $animatedCardKeys))
+
+            // License Time Left Card (Reference Layout)
+            licenseTimeLeftCard
+                .modifier(StaggeredFadeCardModifier(key: "settings.license", index: 1, animatedKeys: $animatedCardKeys))
+
+            // Owner Support Card with Telegram Link
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                UIApplication.shared.open(telegramChatURL)
+            } label: {
+                HStack(spacing: 14) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(brandPurple.opacity(0.14))
+                            .frame(width: 44, height: 44)
+                        Image(systemName: "paperplane.fill")
+                            .font(.headline)
+                            .foregroundStyle(brandPurple)
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("OWNER SUPPORT")
+                            .font(.caption.weight(.bold))
+                            .tracking(0.8)
+                            .foregroundStyle(inkDark)
+                        Text("Telegram: \(telegramHandleText)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(brandPurple)
+                        Text("Contact the owner if you have a problem")
+                            .font(.caption)
+                            .foregroundStyle(inkMuted)
+                    }
+
+                    Spacer()
+
+                    Image(systemName: "arrow.up.right")
+                        .font(.headline.weight(.semibold))
+                        .foregroundStyle(brandPurple)
+                }
+                .padding(16)
+                .background(cardSurface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .stroke(borderTint, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .modifier(StaggeredFadeCardModifier(key: "settings.support", index: 2, animatedKeys: $animatedCardKeys))
+
+            Button("Sync Remote Catalog Now") {
+                Task {
+                    await syncService.syncCatalog(downloadPatches: true)
+                    ThemeStorage.updateLastCheckNow()
+                    lastCheckAt = Date()
+                    showToast(syncService.lastSyncError == nil ? "Synced" : "Sync Failed")
+                }
+            }
+            .font(.headline)
+            .foregroundStyle(brandPurple)
+            .frame(maxWidth: .infinity)
+            .padding()
+            .background(cardSurface)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .modifier(StaggeredFadeCardModifier(key: "settings.sync", index: 3, animatedKeys: $animatedCardKeys))
+
+            Button("Lock / Sign Out Key") {
+                isAuthenticated = false
+                selectedGame = nil
+            }
+            .font(.headline)
+            .foregroundStyle(inkDark)
+            .frame(maxWidth: .infinity)
+            .padding()
+            .background(cardSurface)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .modifier(StaggeredFadeCardModifier(key: "settings.lock", index: 4, animatedKeys: $animatedCardKeys))
+        }
+    }
+
+    private var licenseTimeLeftCard: some View {
+        let remaining = max(0, Int(licenseExpiresAt.timeIntervalSince(nowTick)))
+        let days = remaining / 86400
+        let hours = (remaining % 86400) / 3600
+        let minutes = (remaining % 3600) / 60
+        let seconds = remaining % 60
+
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MMM d, yyyy 'at' HH:mm"
+        let expiresText = formatter.string(from: licenseExpiresAt)
+
+        let checkFormatter = DateFormatter()
+        checkFormatter.dateFormat = "MMM d, yyyy 'at' HH:mm:ss"
+        let lastCheckText = checkFormatter.string(from: lastCheckAt)
+
+        return HStack(alignment: .top, spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(brandPurple.opacity(0.14))
+                    .frame(width: 44, height: 44)
+                Image(systemName: "clock.badge.checkmark")
+                    .font(.headline)
+                    .foregroundStyle(brandPurple)
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text("LICENSE TIME LEFT")
+                    .font(.caption.weight(.bold))
+                    .tracking(0.8)
+                    .foregroundStyle(inkMuted)
+
+                Text("\(days) d \(hours) h \(minutes) m \(seconds) s remaining")
+                    .font(.system(.headline, design: .monospaced).weight(.bold))
+                    .foregroundStyle(inkDark)
+
+                Text("EXPIRES \(expiresText)")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(inkMuted)
+
+                Text("LAST CHECK \(lastCheckText)")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(inkMuted)
+            }
+
+            Spacer()
+        }
+        .padding(16)
+        .background(cardSurface)
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(borderTint, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     private func policyNoticeCard(text: String, color: Color) -> some View {
@@ -886,7 +1213,7 @@ struct ContentView: View {
                         LinearGradient(
                             colors: [
                                 Color(red: 0.18, green: 0.08, blue: 0.30),
-                                Color(red: 0.43, green: 0.18, blue: 0.62)
+                                brandPurple
                             ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
@@ -927,7 +1254,7 @@ struct ContentView: View {
                 .background(
                     isOn
                         ? AnyShapeStyle(LinearGradient(
-                            colors: [brandPurple, Color(red: 0.62, green: 0.36, blue: 0.88)],
+                            colors: [brandPurple, brandPurple.opacity(0.75)],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         ))
@@ -1270,7 +1597,7 @@ struct ContentView: View {
             Capsule().stroke(borderTint, lineWidth: 1)
         )
         .clipShape(Capsule())
-        .shadow(color: Color.purple.opacity(0.14), radius: 18, y: 7)
+        .shadow(color: brandPurple.opacity(0.14), radius: 18, y: 7)
     }
 
     private var categoryTabBar: some View {
@@ -1293,7 +1620,7 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 9)
                     .foregroundStyle(active ? brandPurple : inkMuted)
-                    .background(active ? Color(red: 0.92, green: 0.88, blue: 0.99) : Color.clear)
+                    .background(active ? brandPurple.opacity(0.14) : Color.clear)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .buttonStyle(.plain)
@@ -1306,7 +1633,7 @@ struct ContentView: View {
                 .stroke(borderTint, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .shadow(color: Color.purple.opacity(0.14), radius: 18, y: 7)
+        .shadow(color: brandPurple.opacity(0.14), radius: 18, y: 7)
     }
 
     private func tabButton(title: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {
@@ -1334,7 +1661,7 @@ struct ContentView: View {
                     RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
                         .stroke(borderTint, lineWidth: 1)
                 )
-                .shadow(color: Color.purple.opacity(0.10), radius: 10, y: 4)
+                .shadow(color: brandPurple.opacity(0.10), radius: 10, y: 4)
 
             if let logo = resolveBrandLogo() {
                 Image(uiImage: logo)
@@ -1347,7 +1674,7 @@ struct ContentView: View {
                     .font(.system(size: size * 0.42))
                     .foregroundStyle(
                         LinearGradient(
-                            colors: [Color.purple, Color.indigo],
+                            colors: [brandPurple, Color.indigo],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
@@ -1394,6 +1721,8 @@ struct ContentView: View {
         isAuthenticating = true
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+            ThemeStorage.updateLastCheckNow()
+            lastCheckAt = Date()
             withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
                 isAuthenticating = false
                 isAuthenticated = true
@@ -1422,6 +1751,8 @@ struct ContentView: View {
 }
 
 struct FluoriteBackgroundView: View {
+    let accentColor: Color
+
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
@@ -1429,7 +1760,7 @@ struct FluoriteBackgroundView: View {
                 LinearGradient(
                     colors: [
                         Color(red: 0.96, green: 0.94, blue: 1.0),
-                        Color(red: 0.91, green: 0.87, blue: 0.99),
+                        accentColor.opacity(0.14),
                         Color(red: 0.95, green: 0.93, blue: 1.0)
                     ],
                     startPoint: .topLeading,
@@ -1445,7 +1776,7 @@ struct FluoriteBackgroundView: View {
                         let rect = CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)
                         context.fill(
                             Path(ellipseIn: rect),
-                            with: .color(Color.purple.opacity(0.055))
+                            with: .color(accentColor.opacity(0.065))
                         )
                     }
 
@@ -1462,7 +1793,7 @@ struct FluoriteBackgroundView: View {
                             .applying(transform)
                         context.fill(
                             square,
-                            with: .color(Color(red: 0.54, green: 0.30, blue: 0.80).opacity(0.14))
+                            with: .color(accentColor.opacity(0.16))
                         )
                     }
                 }
