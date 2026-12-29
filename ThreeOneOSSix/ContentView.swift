@@ -68,6 +68,7 @@ struct RemotePatchItem: Codable, Identifiable, Equatable {
 
 struct RemoteCatalogResponse: Codable, Equatable {
     let servicePaused: Bool
+    let stateVersion: Int?
     let appSettings: RemoteAppSettings
     let buildPolicy: RemoteBuildPolicy
     let patches: [RemotePatchItem]
@@ -75,6 +76,7 @@ struct RemoteCatalogResponse: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case patches
         case servicePaused = "service_paused"
+        case stateVersion = "state_version"
         case appSettings = "app_settings"
         case buildPolicy = "build_policy"
     }
@@ -104,7 +106,7 @@ private enum CatalogSyncError: LocalizedError {
 final class CatalogSyncService: ObservableObject {
     static let shared = CatalogSyncService()
 
-    private let catalogEndpoint = "https://fluorite-dash.sksami8080.workers.dev/api/catalog"
+    private let catalogEndpoint = "https://yumi-files-update.sksami8080.workers.dev/api/catalog"
     private let fileManager = FileManager.default
 
     @Published private(set) var catalog: RemoteCatalogResponse?
@@ -112,6 +114,9 @@ final class CatalogSyncService: ObservableObject {
     @Published private(set) var lastSyncError: String?
     @Published private(set) var localFiles: [String: URL] = [:]
     @Published private(set) var lastUpdatedCount: Int = 0
+
+    private var lastSyncAt: Date = .distantPast
+    private var backgroundDownloadTask: Task<Void, Never>?
 
     private var storageRoot: URL {
         let docs = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first!
@@ -139,7 +144,10 @@ final class CatalogSyncService: ObservableObject {
         self.catalog = decoded
     }
 
-    func syncCatalog(downloadPatches: Bool = true, forceRefresh: Bool = true) async {
+    func syncCatalog(downloadPatches: Bool = true, forceRefresh: Bool = true, minInterval: TimeInterval = 0) async {
+        if minInterval > 0, Date().timeIntervalSince(lastSyncAt) < minInterval {
+            return
+        }
         guard !isSyncing else { return }
         isSyncing = true
         lastSyncError = nil
@@ -147,7 +155,7 @@ final class CatalogSyncService: ObservableObject {
         defer { isSyncing = false }
 
         do {
-            let nonce = "\(Int(Date().timeIntervalSince1970))_\(Int.random(in: 1000...9999))"
+            let nonce = "\(Int(Date().timeIntervalSince1970 * 1000))_\(Int.random(in: 1000...9999))"
             let cacheBusted = "\(catalogEndpoint)?t=\(nonce)"
             guard let url = URL(string: cacheBusted) else {
                 throw CatalogSyncError.invalidURL
@@ -155,7 +163,9 @@ final class CatalogSyncService: ObservableObject {
 
             var request = URLRequest(url: url)
             request.cachePolicy = .reloadIgnoringLocalCacheData
-            request.timeoutInterval = 20
+            request.timeoutInterval = 12
+            request.setValue("no-cache, no-store, must-revalidate", forHTTPHeaderField: "Cache-Control")
+            request.setValue("no-cache", forHTTPHeaderField: "Pragma")
 
             let (data, response) = try await URLSession.shared.data(for: request)
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
@@ -164,30 +174,70 @@ final class CatalogSyncService: ObservableObject {
 
             let decoded = try JSONDecoder().decode(RemoteCatalogResponse.self, from: data)
             self.catalog = decoded
+            self.lastSyncAt = Date()
             try? data.write(to: manifestCacheURL, options: .atomic)
-
-            if downloadPatches && !decoded.servicePaused {
-                var updated = 0
-                for item in decoded.patches {
-                    do {
-                        let localURL = try await downloadAndVerify(patch: item, forceRefresh: forceRefresh)
-                        localFiles[item.id] = localURL
-                        updated += 1
-                    } catch {
-                        lastSyncError = "\(item.name): \(error.localizedDescription)"
-                    }
-                }
-                lastUpdatedCount = updated
-            }
             refreshLocalFileMap()
+
+            if decoded.servicePaused {
+                backgroundDownloadTask?.cancel()
+                lastSyncError = "Service paused from remote catalog."
+                return
+            }
+
+            if downloadPatches {
+                schedulePatchDownloads(patches: decoded.patches, forceRefresh: forceRefresh)
+            }
         } catch {
             lastSyncError = error.localizedDescription
         }
     }
 
+    private func schedulePatchDownloads(patches: [RemotePatchItem], forceRefresh: Bool) {
+        backgroundDownloadTask?.cancel()
+        backgroundDownloadTask = Task { [weak self] in
+            guard let self else { return }
+            var updated = 0
+            var patchErrors: [String] = []
+            var updatedMap = self.localFiles
+
+            let activePatches = patches.filter { $0.enabled && !$0.paused }
+            await withTaskGroup(of: (String, String, Result<URL, Error>).self) { group in
+                for item in activePatches {
+                    group.addTask {
+                        do {
+                            let localURL = try await self.downloadAndVerify(patch: item, forceRefresh: forceRefresh)
+                            return (item.id, item.name, .success(localURL))
+                        } catch {
+                            return (item.id, item.name, .failure(error))
+                        }
+                    }
+                }
+
+                for await (id, name, result) in group {
+                    if Task.isCancelled { return }
+                    switch result {
+                    case .success(let localURL):
+                        updatedMap[id] = localURL
+                        updated += 1
+                    case .failure(let error):
+                        patchErrors.append("\(name): \(error.localizedDescription)")
+                    }
+                }
+            }
+
+            guard !Task.isCancelled else { return }
+            self.localFiles = updatedMap
+            self.lastUpdatedCount = updated
+            if !patchErrors.isEmpty {
+                self.lastSyncError = patchErrors.joined(separator: " | ")
+            }
+        }
+    }
+
     func downloadAndVerify(patch: RemotePatchItem, forceRefresh: Bool = false) async throws -> URL {
         let safeFolder = sanitizePathComponent(patch.id)
-        let shaPrefix = String(patch.sha256.lowercased().prefix(12))
+        let expectedSha = patch.sha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let shaPrefix = String(expectedSha.prefix(12))
         let safeFile = sanitizePathComponent(patch.fileName.isEmpty ? "\(patch.id).bin" : patch.fileName)
         let patchDir = storageRoot.appendingPathComponent("patches/\(safeFolder)", isDirectory: true)
         try fileManager.createDirectory(at: patchDir, withIntermediateDirectories: true)
@@ -195,35 +245,38 @@ final class CatalogSyncService: ObservableObject {
 
         if !forceRefresh,
            fileManager.fileExists(atPath: destination.path),
-           !patch.sha256.isEmpty,
+           !expectedSha.isEmpty,
            let existingData = try? Data(contentsOf: destination),
-           sha256Hex(of: existingData).lowercased() == patch.sha256.lowercased() {
+           sha256Hex(of: existingData).lowercased() == expectedSha {
             return destination
         }
 
-        let sep = patch.fileUrl.contains("?") ? "&" : "?"
-        let nonce = "\(Int(Date().timeIntervalSince1970))_\(Int.random(in: 1000...9999))"
-        let busted = patch.fileUrl.isEmpty ? "" : "\(patch.fileUrl)\(sep)cb=\(nonce)"
-        guard let encodedURL = busted.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let url = URL(string: encodedURL),
-              !busted.isEmpty else {
+        let trimmedURL = patch.fileUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedURL.isEmpty else {
             throw CatalogSyncError.missingFileURL
+        }
+
+        let sep = trimmedURL.contains("?") ? "&" : "?"
+        let nonce = "\(Int(Date().timeIntervalSince1970 * 1000))_\(Int.random(in: 1000...9999))"
+        let busted = "\(trimmedURL)\(sep)cb=\(nonce)"
+        guard let url = URL(string: busted) ?? URL(string: busted.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "") else {
+            throw CatalogSyncError.invalidURL
         }
 
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.timeoutInterval = 30
+        request.timeoutInterval = 25
+        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
 
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw CatalogSyncError.badStatus(http.statusCode)
         }
 
-        if !patch.sha256.isEmpty {
+        if !expectedSha.isEmpty {
             let actual = sha256Hex(of: data).lowercased()
-            let expected = patch.sha256.lowercased()
-            if actual != expected {
-                throw CatalogSyncError.sha256Mismatch(expected: expected, actual: actual)
+            if actual != expectedSha {
+                throw CatalogSyncError.sha256Mismatch(expected: expectedSha, actual: actual)
             }
         }
 
@@ -238,10 +291,21 @@ final class CatalogSyncService: ObservableObject {
     }
 
     func localPatchURL(for patch: RemotePatchItem) -> URL? {
-        let candidate = localFiles[patch.id] ?? {
-            let dir = storageRoot.appendingPathComponent("patches/\(sanitizePathComponent(patch.id))", isDirectory: true)
+        let expectedSha = patch.sha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let shaPrefix = String(expectedSha.prefix(12))
+        let dir = storageRoot.appendingPathComponent("patches/\(sanitizePathComponent(patch.id))", isDirectory: true)
+
+        let candidate: URL? = {
+            if let mapped = localFiles[patch.id], fileManager.fileExists(atPath: mapped.path) {
+                if shaPrefix.isEmpty || mapped.lastPathComponent.hasPrefix("\(shaPrefix)_") {
+                    return mapped
+                }
+            }
             guard let files = try? fileManager.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
                 return nil
+            }
+            if !shaPrefix.isEmpty, let matched = files.first(where: { $0.lastPathComponent.hasPrefix("\(shaPrefix)_") }) {
+                return matched
             }
             return files.first
         }()
@@ -250,9 +314,9 @@ final class CatalogSyncService: ObservableObject {
             return nil
         }
 
-        if !patch.sha256.isEmpty {
+        if !expectedSha.isEmpty {
             guard let data = try? Data(contentsOf: fileURL),
-                  sha256Hex(of: data).lowercased() == patch.sha256.lowercased() else {
+                  sha256Hex(of: data).lowercased() == expectedSha else {
                 return nil
             }
         }
@@ -269,7 +333,7 @@ final class CatalogSyncService: ObservableObject {
     private func refreshLocalFileMap() {
         guard let patches = catalog?.patches else { return }
         var map: [String: URL] = [:]
-        for p in patches {
+        for p in patches where p.enabled && !p.paused {
             if let u = localPatchURL(for: p) {
                 map[p.id] = u
             }
@@ -461,6 +525,7 @@ private struct ActivePulseGlowModifier: ViewModifier {
 }
 
 struct ContentView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var syncService = CatalogSyncService.shared
 
     @State private var licenseKey = ""
@@ -496,11 +561,16 @@ struct ContentView: View {
     private var borderTint: Color { savedThemeColor.opacity(0.24) }
 
     private var telegramChatURL: URL {
-        URL(string: "https://t.me/samiffz")!
+        let remote = syncService.catalog?.appSettings.channelUrl.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !remote.isEmpty, let url = URL(string: remote) {
+            return url
+        }
+        return URL(string: "https://t.me/samiffz")!
     }
 
     private var telegramHandleText: String {
-        "@samiffz"
+        let remote = syncService.catalog?.appSettings.channelHandle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return remote.isEmpty ? "@samiffz" : remote
     }
 
     private var currentBuildNumber: Int {
@@ -596,19 +666,40 @@ struct ContentView: View {
         .task {
             guard !hasSyncedOnce else { return }
             hasSyncedOnce = true
-            appendLog("Auto-updating patches from server...")
-            await syncService.syncCatalog(downloadPatches: true, forceRefresh: true)
+            reconcilePausedModulesWithCatalog(syncService.catalog)
+            appendLog("Fast-syncing catalog state...")
+            await syncService.syncCatalog(downloadPatches: true, forceRefresh: false)
             ThemeStorage.updateLastCheckNow()
             lastCheckAt = Date()
-            if let err = syncService.lastSyncError {
-                appendLog("Sync error: \(err)")
-            } else if let count = syncService.catalog?.patches.count {
-                appendLog("Auto-updated \(syncService.lastUpdatedCount)/\(count) patches")
-                showToast("Patches Auto-Updated")
+            if !syncService.isBuildAllowed(currentBuild: currentBuildNumber) {
+                let minBuild = syncService.catalog?.buildPolicy.minBuild ?? 0
+                appendLog("Build \(currentBuildNumber) below minimum allowed (\(minBuild))")
             }
+            if let err = syncService.lastSyncError {
+                appendLog("Sync notice: \(err)")
+            } else if let count = syncService.catalog?.patches.count {
+                appendLog("Catalog ready (\(count) patches)")
+            }
+        }
+        .onChange(of: scenePhase) { phase in
+            guard phase == .active, hasSyncedOnce else { return }
+            Task {
+                await syncService.syncCatalog(downloadPatches: false, forceRefresh: false, minInterval: 2)
+                ThemeStorage.updateLastCheckNow()
+                lastCheckAt = Date()
+            }
+        }
+        .onChange(of: syncService.catalog) { newCatalog in
+            reconcilePausedModulesWithCatalog(newCatalog)
         }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { date in
             nowTick = date
+            let seconds = Int(date.timeIntervalSince1970)
+            if hasSyncedOnce && seconds % 6 == 0 {
+                Task {
+                    await syncService.syncCatalog(downloadPatches: false, forceRefresh: false, minInterval: 5)
+                }
+            }
         }
     }
 
@@ -788,10 +879,10 @@ struct ContentView: View {
                                     ThemeStorage.updateLastCheckNow()
                                     lastCheckAt = Date()
                                     if let err = syncService.lastSyncError {
-                                        appendLog("Sync error: \(err)")
-                                        showToast("Sync Failed")
+                                        appendLog("Sync notice: \(err)")
+                                        showToast("Sync Checked")
                                     } else {
-                                        appendLog("Catalog auto-updated (\(syncService.lastUpdatedCount) patches)")
+                                        appendLog("Catalog synced (\(syncService.catalog?.patches.count ?? 0) patches)")
                                         showToast("Patches Updated")
                                     }
                                 }
@@ -864,7 +955,7 @@ struct ContentView: View {
                     } else if mainNavTab == 1 {
                         VStack(alignment: .leading, spacing: 10) {
                             if let err = syncService.lastSyncError {
-                                policyNoticeCard(text: "Sync Error: \(err)", color: .red)
+                                policyNoticeCard(text: "Sync Notice: \(err)", color: .orange)
                             }
                             ForEach(Array(logs.enumerated()), id: \.offset) { idx, entry in
                                 Text(entry)
@@ -981,7 +1072,7 @@ struct ContentView: View {
                     await syncService.syncCatalog(downloadPatches: true, forceRefresh: true)
                     ThemeStorage.updateLastCheckNow()
                     lastCheckAt = Date()
-                    showToast(syncService.lastSyncError == nil ? "Synced" : "Sync Failed")
+                    showToast(syncService.lastSyncError == nil ? "Synced" : "Sync Checked")
                 }
             }
             .font(.headline).foregroundStyle(brandPurple).frame(maxWidth: .infinity).padding()
@@ -1100,9 +1191,9 @@ struct ContentView: View {
 
     private func moduleCardRow(game: FluoriteGameProfile, item: FluoriteModuleItem) -> some View {
         let key = "\(game.name).\(selectedTab.rawValue).\(item.title)"
-        let isOn = activeStates[key] ?? false
-        let isPaused = syncService.catalog?.servicePaused == true
         let matchedPatch = findMatchingPatch(for: game, category: selectedTab, item: item)
+        let isPaused = (syncService.catalog?.servicePaused == true) || (matchedPatch?.paused == true) || (matchedPatch?.enabled == false)
+        let isOn = !isPaused && (activeStates[key] ?? false)
 
         return HStack(spacing: 12) {
             Image(systemName: item.icon)
@@ -1115,11 +1206,13 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.title).font(.headline).foregroundStyle(inkDark)
                 HStack(spacing: 6) {
-                    Text(matchedPatch != nil ? "Remote Patch Ready" : item.subtitle).font(.caption).foregroundStyle(inkMuted)
-                    Text(matchedPatch?.statusText ?? item.badge)
+                    Text(isPaused ? "Paused from Panel" : (matchedPatch != nil ? "Remote Patch Ready" : item.subtitle))
+                        .font(.caption)
+                        .foregroundStyle(isPaused ? Color.orange : inkMuted)
+                    Text(isPaused ? "PAUSED" : (matchedPatch?.statusText ?? item.badge))
                         .font(.system(size: 10, weight: .bold)).padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(item.isLocked ? Color.gray.opacity(0.18) : Color.green.opacity(0.16))
-                        .foregroundStyle(item.isLocked ? inkMuted : Color.green.opacity(0.85))
+                        .background(isPaused ? Color.orange.opacity(0.18) : (item.isLocked ? Color.gray.opacity(0.18) : Color.green.opacity(0.16)))
+                        .foregroundStyle(isPaused ? Color.orange : (item.isLocked ? inkMuted : Color.green.opacity(0.85)))
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                 }
             }
@@ -1184,6 +1277,42 @@ struct ContentView: View {
             }) { return catMatch }
         }
         return nil
+    }
+
+    private func reconcilePausedModulesWithCatalog(_ catalog: RemoteCatalogResponse?) {
+        guard let catalog else { return }
+        if catalog.servicePaused {
+            var changed = false
+            for (key, patch) in appliedPatchByModuleKey {
+                let summary = restorePatch(for: patch, fallbackBundleID: patch.bundleId)
+                appendLog("Service paused — restored \(key): \(summary)")
+                changed = true
+            }
+            if activeStates.values.contains(true) || changed {
+                activeStates = activeStates.mapValues { _ in false }
+                appliedPatchByModuleKey.removeAll()
+                appendLog("Service paused — all active modules reset")
+            }
+            return
+        }
+
+        let pausedIDs = Set(catalog.patches.filter { $0.paused || !$0.enabled }.map { normalizeMatchKey($0.id) })
+        let pausedNames = Set(catalog.patches.filter { $0.paused || !$0.enabled }.map { normalizeMatchKey($0.name) })
+        guard !pausedIDs.isEmpty || !pausedNames.isEmpty else { return }
+
+        var changed = false
+        for (key, patch) in appliedPatchByModuleKey {
+            if pausedIDs.contains(normalizeMatchKey(patch.id)) || pausedNames.contains(normalizeMatchKey(patch.name)) {
+                let summary = restorePatch(for: patch, fallbackBundleID: patch.bundleId)
+                activeStates[key] = false
+                appliedPatchByModuleKey.removeValue(forKey: key)
+                appendLog("Paused patch \(patch.name) — \(summary)")
+                changed = true
+            }
+        }
+        if changed {
+            showToast("Paused Patch Disabled")
+        }
     }
 
     private func handleModuleToggle(
@@ -1473,6 +1602,9 @@ struct ContentView: View {
 
     private func appendLog(_ line: String) {
         logs.insert(line, at: 0)
+        if logs.count > 120 {
+            logs.removeLast(logs.count - 120)
+        }
     }
 }
 
