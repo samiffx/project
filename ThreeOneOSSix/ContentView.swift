@@ -103,7 +103,7 @@ private enum CatalogSyncError: LocalizedError {
     }
 }
 
-// MARK: - License Key System (Keychain + Signed Session Token)
+// MARK: - License Key System (Keychain + Signed Session Token + HWID Hash)
 
 struct LicenseVerifyResponse: Codable {
     let ok: Bool
@@ -171,9 +171,15 @@ private enum KeychainHelper {
 final class LicenseAuthService {
     static let shared = LicenseAuthService()
     private let baseEndpoint = "https://yumifov-key-api.sksami8080.workers.dev"
+    private let hwidSalt = "YumiFov::HWID::v1"
 
     private var verifyEndpoint: String { "\(baseEndpoint)/api/verify" }
     private var sessionVerifyEndpoint: String { "\(baseEndpoint)/api/session/verify" }
+
+    private func sha256Hex(_ input: String) -> String {
+        let digest = SHA256.hash(data: Data(input.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
 
     var deviceID: String {
         if let saved = KeychainHelper.load(account: "device_id"), !saved.isEmpty {
@@ -182,6 +188,11 @@ final class LicenseAuthService {
         let id = UIDevice.current.identifierForVendor?.uuidString ?? UUID().uuidString
         KeychainHelper.save(id, account: "device_id")
         return id
+    }
+
+    private var hashedHWID: String {
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.yumifov.app"
+        return sha256Hex("\(deviceID)|\(bundleID)|\(hwidSalt)")
     }
 
     private func normalizeEpoch(_ raw: TimeInterval) -> TimeInterval {
@@ -202,7 +213,7 @@ final class LicenseAuthService {
 
         let payload: [String: Any] = [
             "key": cleanKey,
-            "hwid": deviceID
+            "hwid": hashedHWID
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
@@ -260,7 +271,7 @@ final class LicenseAuthService {
 
         let payload: [String: Any] = [
             "token": token,
-            "hwid": deviceID
+            "hwid": hashedHWID
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
