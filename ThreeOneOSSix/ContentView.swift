@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import Foundation
 import CryptoKit
+import Security
 
 // MARK: - Remote Catalog Models
 
@@ -101,6 +102,124 @@ private enum CatalogSyncError: LocalizedError {
         }
     }
 }
+
+// MARK: - License Key System (Keychain + Worker Verify)
+
+struct LicenseVerifyResponse: Codable {
+    let ok: Bool
+    let message: String?
+    let expiresAt: String?
+    let expiresEpoch: TimeInterval?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, message
+        case expiresAt = "expires_at"
+        case expiresEpoch = "expires_epoch"
+    }
+}
+
+private enum KeychainHelper {
+    static func save(_ value: String, account: String) {
+        guard let data = value.data(using: .utf8) else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "YumiFovLicense",
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
+        var add = query
+        add[kSecValueData as String] = data
+        SecItemAdd(add as CFDictionary, nil)
+    }
+
+    static func load(account: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "YumiFovLicense",
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var out: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess,
+              let data = out as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func delete(account: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "YumiFovLicense",
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+}
+
+@MainActor
+final class LicenseAuthService {
+    static let shared = LicenseAuthService()
+    private let verifyEndpoint = "https://yumi-files-update.sksami8080.workers.dev/api/auth/verify"
+
+    var deviceID: String {
+        if let saved = KeychainHelper.load(account: "device_id"), !saved.isEmpty {
+            return saved
+        }
+        let id = UIDevice.current.identifierForVendor?.uuidString ?? UUID().uuidString
+        KeychainHelper.save(id, account: "device_id")
+        return id
+    }
+
+    func verify(key: String) async throws -> Date {
+        let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !cleanKey.isEmpty, let url = URL(string: verifyEndpoint) else {
+            throw NSError(domain: "License", code: 400, userInfo: [NSLocalizedDescriptionKey: "Enter a valid license key."])
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        let payload: [String: Any] = [
+            "key": cleanKey,
+            "device_id": deviceID
+        ]
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let msg = (try? JSONDecoder().decode(LicenseVerifyResponse.self, from: data))?.message ?? "Verification failed (\(http.statusCode))."
+            throw NSError(domain: "License", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+
+        let decoded = try JSONDecoder().decode(LicenseVerifyResponse.self, from: data)
+        guard decoded.ok else {
+            throw NSError(domain: "License", code: 403, userInfo: [NSLocalizedDescriptionKey: decoded.message ?? "Key rejected."])
+        }
+
+        KeychainHelper.save(cleanKey, account: "saved_key")
+
+        if let epoch = decoded.expiresEpoch, epoch > 0 {
+            return Date(timeIntervalSince1970: epoch)
+        }
+        if let iso = decoded.expiresAt, let parsed = ISO8601DateFormatter().date(from: iso) {
+            return parsed
+        }
+        return Date().addingTimeInterval(30 * 86400)
+    }
+
+    func savedKey() -> String? {
+        KeychainHelper.load(account: "saved_key")
+    }
+
+    func clearSavedKey() {
+        KeychainHelper.delete(account: "saved_key")
+    }
+}
+
+// MARK: - Catalog Sync Service
 
 @MainActor
 final class CatalogSyncService: ObservableObject {
@@ -418,6 +537,10 @@ private enum ThemeStorage {
         return expiry
     }
 
+    static func saveExpiryDate(_ date: Date) {
+        UserDefaults.standard.set(date.timeIntervalSince1970, forKey: expiresKey)
+    }
+
     static func loadLastCheckDate() -> Date {
         let saved = UserDefaults.standard.double(forKey: lastCheckKey)
         if saved > 0 {
@@ -528,7 +651,7 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var syncService = CatalogSyncService.shared
 
-    @State private var licenseKey = ""
+    @State private var licenseKey = LicenseAuthService.shared.savedKey() ?? ""
     @State private var isAuthenticating = false
     @State private var isAuthenticated = false
     @State private var selectedGame: FluoriteGameProfile?
@@ -713,7 +836,7 @@ struct ContentView: View {
                 .offset(y: authLogoVisible ? 0 : 12)
 
             VStack(spacing: 6) {
-                Text(syncService.catalog?.appSettings.appName ?? "Fluorite")
+                Text(syncService.catalog?.appSettings.appName ?? "Yumi Fov")
                     .font(.system(size: 34, weight: .bold))
                     .foregroundStyle(inkDark)
 
@@ -743,7 +866,7 @@ struct ContentView: View {
                     .foregroundStyle(inkMuted)
 
                 HStack {
-                    TextField("FLUORITE-XXXXXX-XXXXXX", text: $licenseKey)
+                    TextField("YUMI-XXXXXX-XXXXXX", text: $licenseKey)
                         .font(.system(.callout, design: .monospaced))
                         .foregroundStyle(inkDark)
                         .textInputAutocapitalization(.characters)
@@ -915,7 +1038,7 @@ struct ContentView: View {
                             HStack(spacing: 10) {
                                 Image(systemName: "megaphone.fill")
                                     .foregroundStyle(brandPurple)
-                                Text(syncService.catalog?.appSettings.footerText ?? "Fluorite External Is Best")
+                                Text(syncService.catalog?.appSettings.footerText ?? "Yumi Fov • READY")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(inkDark)
                                 Spacer()
@@ -1080,8 +1203,10 @@ struct ContentView: View {
             .modifier(StaggeredFadeCardModifier(key: "settings.sync", index: 3, animatedKeys: $animatedCardKeys))
 
             Button("Lock / Sign Out Key") {
+                LicenseAuthService.shared.clearSavedKey()
                 isAuthenticated = false
                 selectedGame = nil
+                appendLog("Signed out license key")
             }
             .font(.headline).foregroundStyle(inkDark).frame(maxWidth: .infinity).padding()
             .background(cardSurface).clipShape(RoundedRectangle(cornerRadius: 16))
@@ -1164,7 +1289,7 @@ struct ContentView: View {
                         Text("\(selectedTab.rawValue) Modules").font(.title.weight(.bold)).foregroundStyle(.white)
                         HStack(spacing: 8) {
                             Circle().fill(syncService.catalog?.servicePaused == true ? Color.orange : Color.green).frame(width: 7, height: 7)
-                            Text(syncService.catalog?.appSettings.appName.uppercased() ?? "FLUORITE")
+                            Text(syncService.catalog?.appSettings.appName.uppercased() ?? "YUMI FOV")
                                 .font(.caption2.weight(.bold)).padding(.horizontal, 8).padding(.vertical, 3).background(Color.white.opacity(0.18)).clipShape(Capsule())
                             Text("\(activeCount(for: game)) / \(game.totalModules) ACTIVE")
                                 .font(.caption2.weight(.bold)).foregroundStyle(Color.white.opacity(0.88))
@@ -1579,16 +1704,34 @@ struct ContentView: View {
     }
 
     private func authenticateAction() {
+        let trimmed = licenseKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            showToast("Enter License Key")
+            return
+        }
+
         isAuthenticating = true
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
-            ThemeStorage.updateLastCheckNow()
-            lastCheckAt = Date()
-            withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
+        appendLog("Verifying license key...")
+
+        Task {
+            do {
+                let expiry = try await LicenseAuthService.shared.verify(key: trimmed)
+                ThemeStorage.saveExpiryDate(expiry)
+                ThemeStorage.updateLastCheckNow()
+                licenseExpiresAt = expiry
+                lastCheckAt = Date()
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
+                    isAuthenticating = false
+                    isAuthenticated = true
+                }
+                appendLog("Authenticated key: \(trimmed.uppercased())")
+                showToast("Authenticated")
+            } catch {
                 isAuthenticating = false
-                isAuthenticated = true
+                appendLog("Auth failed: \(error.localizedDescription)")
+                showToast("Invalid Key")
             }
-            appendLog("Authenticated key: \(licenseKey.isEmpty ? "DEMO" : licenseKey)")
         }
     }
 
