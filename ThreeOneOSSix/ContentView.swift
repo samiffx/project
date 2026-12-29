@@ -103,18 +103,20 @@ private enum CatalogSyncError: LocalizedError {
     }
 }
 
-// MARK: - License Key System (Keychain + Worker Verify)
+// MARK: - License Key System (Keychain + Yumi Fov Key API)
 
 struct LicenseVerifyResponse: Codable {
     let ok: Bool
-    let message: String?
-    let expiresAt: String?
-    let expiresEpoch: TimeInterval?
+    let error: String?
+    let expiresAt: TimeInterval?
+    let devicesUsed: Int?
+    let maxDevices: Int?
 
     enum CodingKeys: String, CodingKey {
-        case ok, message
+        case ok, error
         case expiresAt = "expires_at"
-        case expiresEpoch = "expires_epoch"
+        case devicesUsed = "devices_used"
+        case maxDevices = "max_devices"
     }
 }
 
@@ -159,7 +161,7 @@ private enum KeychainHelper {
 @MainActor
 final class LicenseAuthService {
     static let shared = LicenseAuthService()
-    private let verifyEndpoint = "https://yumi-files-update.sksami8080.workers.dev/api/auth/verify"
+    private let verifyEndpoint = "https://yumifov-key-api.sksami8080.workers.dev/api/verify"
 
     var deviceID: String {
         if let saved = KeychainHelper.load(account: "device_id"), !saved.isEmpty {
@@ -184,30 +186,30 @@ final class LicenseAuthService {
 
         let payload: [String: Any] = [
             "key": cleanKey,
-            "device_id": deviceID
+            "hwid": deviceID
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
         let (data, response) = try await URLSession.shared.data(for: request)
+        let decoded = try? JSONDecoder().decode(LicenseVerifyResponse.self, from: data)
+
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            let msg = (try? JSONDecoder().decode(LicenseVerifyResponse.self, from: data))?.message ?? "Verification failed (\(http.statusCode))."
-            throw NSError(domain: "License", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: msg])
+            let msg = decoded?.error ?? "Verification failed (\(http.statusCode))."
+            let code = (http.statusCode == 403 || http.statusCode == 404) ? 403 : http.statusCode
+            throw NSError(domain: "License", code: code, userInfo: [NSLocalizedDescriptionKey: msg])
         }
 
-        let decoded = try JSONDecoder().decode(LicenseVerifyResponse.self, from: data)
-        guard decoded.ok else {
-            throw NSError(domain: "License", code: 403, userInfo: [NSLocalizedDescriptionKey: decoded.message ?? "Key rejected."])
+        guard let result = decoded, result.ok else {
+            throw NSError(domain: "License", code: 403, userInfo: [NSLocalizedDescriptionKey: decoded?.error ?? "Key rejected."])
         }
 
         KeychainHelper.save(cleanKey, account: "saved_key")
 
-        if let epoch = decoded.expiresEpoch, epoch > 0 {
-            return Date(timeIntervalSince1970: epoch)
+        if let ms = result.expiresAt, ms > 0 {
+            let seconds = ms > 1_000_000_000_000 ? (ms / 1000.0) : ms
+            return Date(timeIntervalSince1970: seconds)
         }
-        if let iso = decoded.expiresAt, let parsed = ISO8601DateFormatter().date(from: iso) {
-            return parsed
-        }
-        return Date().addingTimeInterval(30 * 86400)
+        return Date().addingTimeInterval(24 * 3600)
     }
 
     func savedKey() -> String? {
@@ -653,7 +655,9 @@ struct ContentView: View {
 
     @State private var licenseKey = LicenseAuthService.shared.savedKey() ?? ""
     @State private var isAuthenticating = false
+    @State private var isAutoVerifying = false
     @State private var isAuthenticated = false
+    @State private var lastLicenseVerifyAt: Date = .distantPast
     @State private var selectedGame: FluoriteGameProfile?
     @State private var selectedTab: FluoriteCategory = .aim
     @State private var activeStates: [String: Bool] = [:]
@@ -790,6 +794,7 @@ struct ContentView: View {
             guard !hasSyncedOnce else { return }
             hasSyncedOnce = true
             reconcilePausedModulesWithCatalog(syncService.catalog)
+            await autoVerifySavedKeyIfPresent()
             appendLog("Fast-syncing catalog state...")
             await syncService.syncCatalog(downloadPatches: true, forceRefresh: false)
             ThemeStorage.updateLastCheckNow()
@@ -807,6 +812,9 @@ struct ContentView: View {
         .onChange(of: scenePhase) { phase in
             guard phase == .active, hasSyncedOnce else { return }
             Task {
+                if isAuthenticated {
+                    await revalidateAuthenticatedKey(minInterval: 60)
+                }
                 await syncService.syncCatalog(downloadPatches: false, forceRefresh: false, minInterval: 2)
                 ThemeStorage.updateLastCheckNow()
                 lastCheckAt = Date()
@@ -902,15 +910,19 @@ struct ContentView: View {
                             startPoint: .leading,
                             endPoint: .trailing
                         )
-                        .opacity(isAuthenticating ? 0.55 : 1.0)
+                        .opacity((isAuthenticating || isAutoVerifying) ? 0.55 : 1.0)
 
                         HStack(spacing: 8) {
-                            if isAuthenticating {
+                            if isAuthenticating || isAutoVerifying {
                                 ProgressView()
                                     .tint(.white)
                                     .scaleEffect(0.85)
                             }
-                            Text(isAuthenticating ? "AUTHENTICATING..." : "Authenticate")
+                            Text(
+                                isAuthenticating
+                                    ? "AUTHENTICATING..."
+                                    : (isAutoVerifying ? "VERIFYING SAVED KEY..." : "Authenticate")
+                            )
                                 .font(.headline)
                                 .foregroundStyle(.white)
                         }
@@ -918,7 +930,7 @@ struct ContentView: View {
                     .frame(height: 52)
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
-                .disabled(isAuthenticating)
+                .disabled(isAuthenticating || isAutoVerifying)
 
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -1703,6 +1715,68 @@ struct ContentView: View {
         return activeStates.filter { $0.key.hasPrefix(prefix) && $0.value }.count
     }
 
+    private func autoVerifySavedKeyIfPresent() async {
+        guard !isAuthenticated,
+              let saved = LicenseAuthService.shared.savedKey()?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !saved.isEmpty else {
+            return
+        }
+
+        licenseKey = saved
+        isAutoVerifying = true
+        appendLog("Auto-verifying saved key...")
+
+        do {
+            let expiry = try await LicenseAuthService.shared.verify(key: saved)
+            ThemeStorage.saveExpiryDate(expiry)
+            ThemeStorage.updateLastCheckNow()
+            licenseExpiresAt = expiry
+            lastCheckAt = Date()
+            lastLicenseVerifyAt = Date()
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
+                isAuthenticated = true
+            }
+            appendLog("Auto-login verified: \(saved.uppercased())")
+        } catch {
+            let nsErr = error as NSError
+            if nsErr.domain == "License" && nsErr.code == 403 {
+                LicenseAuthService.shared.clearSavedKey()
+                appendLog("Saved key rejected: \(error.localizedDescription)")
+                showToast("Key Expired / Revoked")
+            } else {
+                appendLog("Auto-verify offline/error: \(error.localizedDescription)")
+            }
+        }
+        isAutoVerifying = false
+    }
+
+    private func revalidateAuthenticatedKey(minInterval: TimeInterval) async {
+        guard isAuthenticated,
+              Date().timeIntervalSince(lastLicenseVerifyAt) >= minInterval,
+              let saved = LicenseAuthService.shared.savedKey()?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !saved.isEmpty else {
+            return
+        }
+
+        do {
+            let expiry = try await LicenseAuthService.shared.verify(key: saved)
+            ThemeStorage.saveExpiryDate(expiry)
+            licenseExpiresAt = expiry
+            lastLicenseVerifyAt = Date()
+        } catch {
+            let nsErr = error as NSError
+            if nsErr.domain == "License" && nsErr.code == 403 {
+                LicenseAuthService.shared.clearSavedKey()
+                selectedGame = nil
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
+                    isAuthenticated = false
+                }
+                appendLog("Session revoked: \(error.localizedDescription)")
+                showToast("License Revoked")
+            }
+        }
+    }
+
     private func authenticateAction() {
         let trimmed = licenseKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -1721,6 +1795,7 @@ struct ContentView: View {
                 ThemeStorage.updateLastCheckNow()
                 licenseExpiresAt = expiry
                 lastCheckAt = Date()
+                lastLicenseVerifyAt = Date()
                 withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
                     isAuthenticating = false
                     isAuthenticated = true
