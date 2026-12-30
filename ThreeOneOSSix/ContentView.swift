@@ -104,18 +104,7 @@ private enum CatalogSyncError: LocalizedError {
     }
 }
 
-// MARK: - Simple License Key System
-
-struct LicenseVerifyResponse: Codable {
-    let ok: Bool
-    let error: String?
-    let expiresAt: TimeInterval?
-
-    enum CodingKeys: String, CodingKey {
-        case ok, error
-        case expiresAt = "expires_at"
-    }
-}
+// MARK: - Local Bypass License Auth Service
 
 private enum KeychainHelper {
     static func save(_ value: String, account: String) {
@@ -159,51 +148,12 @@ private enum KeychainHelper {
 @MainActor
 final class LicenseAuthService {
     static let shared = LicenseAuthService()
-    private let verifyEndpoint = "https://yumifov-key-api.sksami8080.workers.dev/api/verify"
 
-    var deviceID: String {
-        if let saved = KeychainHelper.load(account: "device_id"), !saved.isEmpty {
-            return saved
+    func saveKey(_ key: String) {
+        let clean = key.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if !clean.isEmpty {
+            KeychainHelper.save(clean, account: "saved_key")
         }
-        let id = UIDevice.current.identifierForVendor?.uuidString ?? UUID().uuidString
-        KeychainHelper.save(id, account: "device_id")
-        return id
-    }
-
-    func verify(key: String) async throws -> Date {
-        let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        guard !cleanKey.isEmpty, let url = URL(string: verifyEndpoint) else {
-            throw NSError(domain: "License", code: 400, userInfo: [NSLocalizedDescriptionKey: "Enter a valid license key."])
-        }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.timeoutInterval = 15
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "key": cleanKey,
-            "hwid": deviceID
-        ])
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let decoded = try? JSONDecoder().decode(LicenseVerifyResponse.self, from: data)
-
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw NSError(domain: "License", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: decoded?.error ?? "Invalid key."])
-        }
-
-        guard let result = decoded, result.ok else {
-            throw NSError(domain: "License", code: 403, userInfo: [NSLocalizedDescriptionKey: decoded?.error ?? "Invalid key."])
-        }
-
-        KeychainHelper.save(cleanKey, account: "saved_key")
-
-        if let rawExp = result.expiresAt, rawExp > 0 {
-            let sec = rawExp > 1_000_000_000_000 ? rawExp / 1000.0 : rawExp
-            return Date(timeIntervalSince1970: sec)
-        }
-        return Date().addingTimeInterval(30 * 86400)
     }
 
     func savedKey() -> String? {
@@ -844,7 +794,7 @@ struct ContentView: View {
                     .font(.system(size: 34, weight: .bold))
                     .foregroundStyle(inkDark)
 
-                Text("Enter your license key to activate\nthis device.")
+                Text("Tap Authenticate to enter\nyour session.")
                     .font(.subheadline)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(inkMuted)
@@ -917,7 +867,7 @@ struct ContentView: View {
                             Text(
                                 isAuthenticating
                                     ? "AUTHENTICATING..."
-                                    : (isAutoVerifying ? "VERIFYING SAVED KEY..." : "Authenticate")
+                                    : (isAutoVerifying ? "OPENING..." : "Authenticate")
                             )
                                 .font(.headline)
                                 .foregroundStyle(.white)
@@ -1719,53 +1669,29 @@ struct ContentView: View {
     }
 
     private func autoVerifySavedKeyIfPresent() async {
-        guard !isAuthenticated,
-              let saved = LicenseAuthService.shared.savedKey()?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !saved.isEmpty else {
-            return
-        }
-
-        licenseKey = saved
-        isAutoVerifying = true
-        do {
-            let expiry = try await LicenseAuthService.shared.verify(key: saved)
-            applyVerificationExpiry(expiry)
-            withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
-                isAuthenticated = true
-            }
-            appendLog("Auto-verified key: \(saved.uppercased())")
-        } catch {
-            appendLog("Auto-verify failed: \(error.localizedDescription)")
-        }
+        // Key verification bypassed: stays on auth screen until user taps Authenticate.
         isAutoVerifying = false
     }
 
     private func authenticateAction() {
-        let trimmed = licenseKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            showToast("Enter License Key")
-            return
+        let trimmed = licenseKey.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if !trimmed.isEmpty {
+            LicenseAuthService.shared.saveKey(trimmed)
         }
 
         isAuthenticating = true
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        appendLog("Verifying license key...")
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
 
-        Task {
-            do {
-                let expiry = try await LicenseAuthService.shared.verify(key: trimmed)
-                applyVerificationExpiry(expiry)
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
-                    isAuthenticating = false
-                    isAuthenticated = true
-                }
-                appendLog("Authenticated key: \(trimmed.uppercased())")
-                showToast("Authenticated")
-            } catch {
+        let expiry = Date().addingTimeInterval(30 * 86400)
+        applyVerificationExpiry(expiry)
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
                 isAuthenticating = false
-                appendLog("Auth failed: \(error.localizedDescription)")
-                showToast("Invalid Key")
+                isAuthenticated = true
             }
+            appendLog("Authenticated (bypassed)")
+            showToast("Authenticated")
         }
     }
 
