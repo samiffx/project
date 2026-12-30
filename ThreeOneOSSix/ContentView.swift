@@ -5,63 +5,6 @@ import Combine
 import CryptoKit
 import Security
 
-// MARK: - String Obfuscation Helper (Anti-Strings / Static Inspection)
-
-private enum ObfuscatedStrings {
-    private static let maskKey: [UInt8] = [0x5A, 0x2F, 0x9C, 0x17, 0x6E, 0x43, 0xB1, 0x08]
-
-    private static func reveal(_ bytes: [UInt8]) -> String {
-        let out = bytes.enumerated().map { idx, b in
-            b ^ maskKey[idx % maskKey.count]
-        }
-        return String(bytes: out, encoding: .utf8) ?? ""
-    }
-
-    private static func mask(_ plain: String) -> [UInt8] {
-        Array(plain.utf8).enumerated().map { idx, b in
-            b ^ maskKey[idx % maskKey.count]
-        }
-    }
-
-    // Build-time masked helper: pass precomputed [UInt8] in production if auditing strings output.
-    private static func decodeMasked(_ bytes: [UInt8], fallbackPlain: String) -> String {
-        let decoded = reveal(bytes)
-        return decoded.isEmpty ? mask(fallbackPlain).withUnsafeBytes { _ in fallbackPlain } : decoded
-    }
-
-    static var keyApiBaseEndpoint: String {
-        reveal(mask("https://yumifov-key-api.sksami8080.workers.dev"))
-    }
-
-    static var catalogEndpoint: String {
-        reveal(mask("https://yumi-files-update.sksami8080.workers.dev/api/catalog"))
-    }
-
-    static var hwidSalt: String {
-        reveal(mask("YumiFov::HWID::v1"))
-    }
-
-    static var keychainService: String {
-        reveal(mask("YumiFovLicense"))
-    }
-
-    static var fallbackBundleID: String {
-        reveal(mask("com.yumifov.app"))
-    }
-
-    static var fallbackTelegramURL: String {
-        reveal(mask("https://t.me/samiffz"))
-    }
-
-    static var fallbackTelegramHandle: String {
-        reveal(mask("@samiffz"))
-    }
-
-    static var defaultThemeHex: String {
-        reveal(mask("7538AD"))
-    }
-}
-
 // MARK: - Remote Catalog Models
 
 struct RemoteAppSettings: Codable, Equatable {
@@ -161,55 +104,38 @@ private enum CatalogSyncError: LocalizedError {
     }
 }
 
-// MARK: - License Key System (Keychain + Signed Session Token + HWID Hash)
+// MARK: - Simple License Key System
 
 struct LicenseVerifyResponse: Codable {
     let ok: Bool
     let error: String?
-    let token: String?
     let expiresAt: TimeInterval?
-    let tokenExpiresAt: TimeInterval?
-    let devicesUsed: Int?
-    let maxDevices: Int?
 
     enum CodingKeys: String, CodingKey {
-        case ok, error, token
+        case ok, error
         case expiresAt = "expires_at"
-        case tokenExpiresAt = "token_expires_at"
-        case devicesUsed = "devices_used"
-        case maxDevices = "max_devices"
     }
-}
-
-struct LicenseVerificationResult {
-    let keyExpiresAt: Date
-    let tokenExpiresAt: Date
 }
 
 private enum KeychainHelper {
-    private static var serviceName: String {
-        let s = ObfuscatedStrings.keychainService
-        return s.isEmpty ? "YumiFovLicense" : s
-    }
-
     static func save(_ value: String, account: String) {
         guard let data = value.data(using: .utf8) else { return }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: serviceName,
+            kSecAttrService as String: "YumiFovLicense",
             kSecAttrAccount as String: account
         ]
         SecItemDelete(query as CFDictionary)
         var add = query
         add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         SecItemAdd(add as CFDictionary, nil)
     }
 
     static func load(account: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: serviceName,
+            kSecAttrService as String: "YumiFovLicense",
             kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne
@@ -223,7 +149,7 @@ private enum KeychainHelper {
     static func delete(account: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: serviceName,
+            kSecAttrService as String: "YumiFovLicense",
             kSecAttrAccount as String: account
         ]
         SecItemDelete(query as CFDictionary)
@@ -233,16 +159,7 @@ private enum KeychainHelper {
 @MainActor
 final class LicenseAuthService {
     static let shared = LicenseAuthService()
-    private var baseEndpoint: String { ObfuscatedStrings.keyApiBaseEndpoint }
-    private var hwidSalt: String { ObfuscatedStrings.hwidSalt }
-
-    private var verifyEndpoint: String { "\(baseEndpoint)/api/verify" }
-    private var sessionVerifyEndpoint: String { "\(baseEndpoint)/api/session/verify" }
-
-    private func sha256Hex(_ input: String) -> String {
-        let digest = SHA256.hash(data: Data(input.utf8))
-        return digest.map { String(format: "%02x", $0) }.joined()
-    }
+    private let verifyEndpoint = "https://yumifov-key-api.sksami8080.workers.dev/api/verify"
 
     var deviceID: String {
         if let saved = KeychainHelper.load(account: "device_id"), !saved.isEmpty {
@@ -253,16 +170,7 @@ final class LicenseAuthService {
         return id
     }
 
-    private var hashedHWID: String {
-        let bundleID = Bundle.main.bundleIdentifier ?? ObfuscatedStrings.fallbackBundleID
-        return sha256Hex("\(deviceID)|\(bundleID)|\(hwidSalt)")
-    }
-
-    private func normalizeEpoch(_ raw: TimeInterval) -> TimeInterval {
-        raw > 1_000_000_000_000 ? (raw / 1000.0) : raw
-    }
-
-    func verify(key: String) async throws -> LicenseVerificationResult {
+    func verify(key: String) async throws -> Date {
         let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         guard !cleanKey.isEmpty, let url = URL(string: verifyEndpoint) else {
             throw NSError(domain: "License", code: 400, userInfo: [NSLocalizedDescriptionKey: "Enter a valid license key."])
@@ -273,113 +181,29 @@ final class LicenseAuthService {
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 15
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-
-        let payload: [String: Any] = [
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
             "key": cleanKey,
-            "hwid": hashedHWID
-        ]
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+            "hwid": deviceID
+        ])
 
         let (data, response) = try await URLSession.shared.data(for: request)
         let decoded = try? JSONDecoder().decode(LicenseVerifyResponse.self, from: data)
 
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            let msg = decoded?.error ?? "Verification failed (\(http.statusCode))."
-            let code = (http.statusCode == 401 || http.statusCode == 403 || http.statusCode == 404) ? 403 : http.statusCode
-            throw NSError(domain: "License", code: code, userInfo: [NSLocalizedDescriptionKey: msg])
+            throw NSError(domain: "License", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: decoded?.error ?? "Invalid key."])
         }
 
         guard let result = decoded, result.ok else {
-            throw NSError(domain: "License", code: 403, userInfo: [NSLocalizedDescriptionKey: decoded?.error ?? "Key rejected."])
+            throw NSError(domain: "License", code: 403, userInfo: [NSLocalizedDescriptionKey: decoded?.error ?? "Invalid key."])
         }
 
         KeychainHelper.save(cleanKey, account: "saved_key")
 
-        let keyExpiry: Date = {
-            if let ms = result.expiresAt, ms > 0 {
-                return Date(timeIntervalSince1970: normalizeEpoch(ms))
-            }
-            return Date().addingTimeInterval(24 * 3600)
-        }()
-
-        let tokenExpiry: Date = {
-            if let ms = result.tokenExpiresAt, ms > 0 {
-                return Date(timeIntervalSince1970: normalizeEpoch(ms))
-            }
-            return min(keyExpiry, Date().addingTimeInterval(6 * 3600))
-        }()
-
-        if let token = result.token, !token.isEmpty {
-            KeychainHelper.save(token, account: "session_token")
-            KeychainHelper.save(String(tokenExpiry.timeIntervalSince1970), account: "session_exp")
+        if let rawExp = result.expiresAt, rawExp > 0 {
+            let sec = rawExp > 1_000_000_000_000 ? rawExp / 1000.0 : rawExp
+            return Date(timeIntervalSince1970: sec)
         }
-
-        return LicenseVerificationResult(keyExpiresAt: keyExpiry, tokenExpiresAt: tokenExpiry)
-    }
-
-    func verifySession() async throws -> LicenseVerificationResult {
-        guard let token = KeychainHelper.load(account: "session_token"), !token.isEmpty else {
-            throw NSError(domain: "License", code: 403, userInfo: [NSLocalizedDescriptionKey: "Missing session token."])
-        }
-        guard let url = URL(string: sessionVerifyEndpoint) else {
-            throw NSError(domain: "License", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid session endpoint."])
-        }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.timeoutInterval = 15
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-
-        let payload: [String: Any] = [
-            "token": token,
-            "hwid": hashedHWID
-        ]
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let decoded = try? JSONDecoder().decode(LicenseVerifyResponse.self, from: data)
-
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            let msg = decoded?.error ?? "Session verification failed (\(http.statusCode))."
-            let code = (http.statusCode == 401 || http.statusCode == 403 || http.statusCode == 404) ? 403 : http.statusCode
-            throw NSError(domain: "License", code: code, userInfo: [NSLocalizedDescriptionKey: msg])
-        }
-
-        guard let result = decoded, result.ok else {
-            throw NSError(domain: "License", code: 403, userInfo: [NSLocalizedDescriptionKey: decoded?.error ?? "Session rejected."])
-        }
-
-        let keyExpiry: Date = {
-            if let ms = result.expiresAt, ms > 0 {
-                return Date(timeIntervalSince1970: normalizeEpoch(ms))
-            }
-            return Date().addingTimeInterval(24 * 3600)
-        }()
-
-        let tokenExpiry: Date = {
-            if let ms = result.tokenExpiresAt, ms > 0 {
-                return Date(timeIntervalSince1970: normalizeEpoch(ms))
-            }
-            if let expStr = KeychainHelper.load(account: "session_exp"), let exp = Double(expStr), exp > 0 {
-                return Date(timeIntervalSince1970: exp)
-            }
-            return min(keyExpiry, Date().addingTimeInterval(6 * 3600))
-        }()
-
-        KeychainHelper.save(String(tokenExpiry.timeIntervalSince1970), account: "session_exp")
-        return LicenseVerificationResult(keyExpiresAt: keyExpiry, tokenExpiresAt: tokenExpiry)
-    }
-
-    func hasValidLocalSession(now: Date = Date()) -> Bool {
-        guard let token = KeychainHelper.load(account: "session_token"), !token.isEmpty else {
-            return false
-        }
-        guard let expStr = KeychainHelper.load(account: "session_exp"), let exp = Double(expStr), exp > 0 else {
-            return false
-        }
-        return now.timeIntervalSince1970 < exp
+        return Date().addingTimeInterval(30 * 86400)
     }
 
     func savedKey() -> String? {
@@ -388,8 +212,6 @@ final class LicenseAuthService {
 
     func clearSavedKey() {
         KeychainHelper.delete(account: "saved_key")
-        KeychainHelper.delete(account: "session_token")
-        KeychainHelper.delete(account: "session_exp")
         ThemeStorage.clearLicenseMetadata()
     }
 }
@@ -400,7 +222,7 @@ final class LicenseAuthService {
 final class CatalogSyncService: ObservableObject {
     static let shared = CatalogSyncService()
 
-    private var catalogEndpoint: String { ObfuscatedStrings.catalogEndpoint }
+    private let catalogEndpoint = "https://yumi-files-update.sksami8080.workers.dev/api/catalog"
     private let fileManager = FileManager.default
 
     @Published private(set) var catalog: RemoteCatalogResponse?
@@ -685,14 +507,13 @@ struct FluoriteGameProfile: Identifiable {
     let modules: [FluoriteCategory: [FluoriteModuleItem]]
 }
 
-// MARK: - Theme Persistence Helpers (Keychain-only License Storage)
+// MARK: - Theme Persistence Helpers
 
 private enum ThemeStorage {
     static let hexKey = "fluorite_saved_theme_hex_v1"
-    static var defaultHex: String {
-        let h = ObfuscatedStrings.defaultThemeHex
-        return h.isEmpty ? "7538AD" : h
-    }
+    static let expiresKey = "fluorite_license_expires_epoch_v1"
+    static let lastCheckKey = "fluorite_license_last_check_epoch_v1"
+    static let defaultHex = "7538AD"
 
     static func loadSavedColor() -> Color {
         let hex = UserDefaults.standard.string(forKey: hexKey) ?? defaultHex
@@ -704,38 +525,32 @@ private enum ThemeStorage {
     }
 
     static func loadExpiryDate() -> Date {
-        if let raw = KeychainHelper.load(account: "license_expires_epoch"),
-           let saved = Double(raw), saved > 0 {
-            return Date(timeIntervalSince1970: saved)
-        }
+        let saved = UserDefaults.standard.double(forKey: expiresKey)
+        if saved > 0 { return Date(timeIntervalSince1970: saved) }
         let expiry = Date().addingTimeInterval(30 * 86400)
-        KeychainHelper.save(String(expiry.timeIntervalSince1970), account: "license_expires_epoch")
+        UserDefaults.standard.set(expiry.timeIntervalSince1970, forKey: expiresKey)
         return expiry
     }
 
     static func saveExpiryDate(_ date: Date) {
-        KeychainHelper.save(String(date.timeIntervalSince1970), account: "license_expires_epoch")
+        UserDefaults.standard.set(date.timeIntervalSince1970, forKey: expiresKey)
     }
 
     static func loadLastCheckDate() -> Date {
-        if let raw = KeychainHelper.load(account: "license_last_check_epoch"),
-           let saved = Double(raw), saved > 0 {
-            return Date(timeIntervalSince1970: saved)
-        }
+        let saved = UserDefaults.standard.double(forKey: lastCheckKey)
+        if saved > 0 { return Date(timeIntervalSince1970: saved) }
         let now = Date()
-        KeychainHelper.save(String(now.timeIntervalSince1970), account: "license_last_check_epoch")
+        UserDefaults.standard.set(now.timeIntervalSince1970, forKey: lastCheckKey)
         return now
     }
 
     static func updateLastCheckNow() {
-        KeychainHelper.save(String(Date().timeIntervalSince1970), account: "license_last_check_epoch")
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastCheckKey)
     }
 
     static func clearLicenseMetadata() {
-        KeychainHelper.delete(account: "license_expires_epoch")
-        KeychainHelper.delete(account: "license_last_check_epoch")
-        UserDefaults.standard.removeObject(forKey: "fluorite_license_expires_epoch_v1")
-        UserDefaults.standard.removeObject(forKey: "fluorite_license_last_check_epoch_v1")
+        UserDefaults.standard.removeObject(forKey: expiresKey)
+        UserDefaults.standard.removeObject(forKey: lastCheckKey)
     }
 }
 
@@ -838,7 +653,6 @@ struct ContentView: View {
     @State private var isAuthenticating = false
     @State private var isAutoVerifying = false
     @State private var isAuthenticated = false
-    @State private var lastLicenseVerifyAt: Date = .distantPast
     @State private var selectedGame: FluoriteGameProfile?
     @State private var selectedTab: FluoriteCategory = .aim
     @State private var activeStates: [String: Bool] = [:]
@@ -849,6 +663,7 @@ struct ContentView: View {
     @State private var toastWorkItem: DispatchWorkItem?
     @State private var mainNavTab = 0
     @State private var logs: [String] = ["Session initialized", "Device support verified"]
+    @State private var showAuthLogs = false
 
     @State private var savedThemeColor: Color = ThemeStorage.loadSavedColor()
     @State private var draftThemeColor: Color = ThemeStorage.loadSavedColor()
@@ -869,7 +684,7 @@ struct ContentView: View {
     private var borderTint: Color { savedThemeColor.opacity(0.24) }
 
     private var hasValidSession: Bool {
-        isAuthenticated && LicenseAuthService.shared.hasValidLocalSession(now: nowTick)
+        isAuthenticated
     }
 
     private var telegramChatURL: URL {
@@ -877,12 +692,12 @@ struct ContentView: View {
         if !remote.isEmpty, let url = URL(string: remote) {
             return url
         }
-        return URL(string: ObfuscatedStrings.fallbackTelegramURL)!
+        return URL(string: "https://t.me/samiffz")!
     }
 
     private var telegramHandleText: String {
         let remote = syncService.catalog?.appSettings.channelHandle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return remote.isEmpty ? ObfuscatedStrings.fallbackTelegramHandle : remote
+        return remote.isEmpty ? "@samiffz" : remote
     }
 
     private var currentBuildNumber: Int {
@@ -997,9 +812,6 @@ struct ContentView: View {
         .onChange(of: scenePhase) { phase in
             guard phase == .active, hasSyncedOnce else { return }
             Task {
-                if isAuthenticated {
-                    await revalidateAuthenticatedKey(minInterval: 60)
-                }
                 await syncService.syncCatalog(downloadPatches: false, forceRefresh: false, minInterval: 2)
                 ThemeStorage.updateLastCheckNow()
                 lastCheckAt = Date()
@@ -1010,11 +822,6 @@ struct ContentView: View {
         }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { date in
             nowTick = date
-            if isAuthenticated && !LicenseAuthService.shared.hasValidLocalSession(now: date) {
-                isAuthenticated = false
-                selectedGame = nil
-                appendLog("Session token expired")
-            }
             let seconds = Int(date.timeIntervalSince1970)
             if hasSyncedOnce && seconds % 6 == 0 {
                 Task {
@@ -1166,6 +973,36 @@ struct ContentView: View {
             .scaleEffect(authCardVisible ? 1.0 : 0.975)
             .offset(y: authCardVisible ? 0 : 22)
 
+            Button {
+                showAuthLogs = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "doc.text.magnifyingglass")
+                    Text("View Logs (\(logs.count))")
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(inkMuted)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(cardSurface)
+                .clipShape(Capsule())
+            }
+            .sheet(isPresented: $showAuthLogs) {
+                NavigationStack {
+                    List(Array(logs.enumerated()), id: \.offset) { _, entry in
+                        Text(entry)
+                            .font(.system(.footnote, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
+                    .navigationTitle("Auth Logs")
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Done") { showAuthLogs = false }
+                        }
+                    }
+                }
+            }
+
             Spacer()
             Spacer()
         }
@@ -1253,11 +1090,6 @@ struct ContentView: View {
 
                             ForEach(Array(games.enumerated()), id: \.element.id) { idx, game in
                                 Button {
-                                    guard hasValidSession else {
-                                        isAuthenticated = false
-                                        showToast("Session Expired")
-                                        return
-                                    }
                                     UIImpactFeedbackGenerator(style: .soft).impactOccurred()
                                     selectedGame = game
                                     selectedTab = game.modules.keys.contains(.aim) ? .aim : .skins
@@ -1552,7 +1384,6 @@ struct ContentView: View {
             Toggle("", isOn: Binding(
                 get: { isOn },
                 set: { newValue in
-                    guard hasValidSession else { isAuthenticated = false; selectedGame = nil; showToast("Session Expired"); return }
                     guard !item.isLocked else { showToast("\(item.title) Locked"); return }
                     guard !isPaused else { showToast("Service Paused"); return }
                     UIImpactFeedbackGenerator(style: newValue ? .medium : .light).impactOccurred()
@@ -1911,12 +1742,11 @@ struct ContentView: View {
         return activeStates.filter { $0.key.hasPrefix(prefix) && $0.value }.count
     }
 
-    private func applyVerificationResult(_ result: LicenseVerificationResult) {
-        ThemeStorage.saveExpiryDate(result.keyExpiresAt)
+    private func applyVerificationExpiry(_ expiry: Date) {
+        ThemeStorage.saveExpiryDate(expiry)
         ThemeStorage.updateLastCheckNow()
-        licenseExpiresAt = result.keyExpiresAt
+        licenseExpiresAt = expiry
         lastCheckAt = Date()
-        lastLicenseVerifyAt = Date()
     }
 
     private func autoVerifySavedKeyIfPresent() async {
@@ -1928,73 +1758,17 @@ struct ContentView: View {
 
         licenseKey = saved
         isAutoVerifying = true
-        appendLog("Auto-verifying saved key...")
-
-        if LicenseAuthService.shared.hasValidLocalSession() {
-            withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
-                isAuthenticated = true
-            }
-            appendLog("Restored valid session token")
-        }
-
         do {
-            let result = try await LicenseAuthService.shared.verifySession()
-            applyVerificationResult(result)
+            let expiry = try await LicenseAuthService.shared.verify(key: saved)
+            applyVerificationExpiry(expiry)
             withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
                 isAuthenticated = true
             }
-            appendLog("Session verified: \(saved.uppercased())")
+            appendLog("Auto-verified key: \(saved.uppercased())")
         } catch {
-            let nsErr = error as NSError
-            if nsErr.domain == "License" && nsErr.code == 403 {
-                do {
-                    let result = try await LicenseAuthService.shared.verify(key: saved)
-                    applyVerificationResult(result)
-                    withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
-                        isAuthenticated = true
-                    }
-                    appendLog("Re-issued session: \(saved.uppercased())")
-                } catch let reErr as NSError {
-                    if reErr.domain == "License" && reErr.code == 403 {
-                        LicenseAuthService.shared.clearSavedKey()
-                        isAuthenticated = false
-                        selectedGame = nil
-                        appendLog("Saved key rejected: \(reErr.localizedDescription)")
-                        showToast("Key Expired / Revoked")
-                    } else {
-                        appendLog("Auto-verify error: \(reErr.localizedDescription)")
-                    }
-                }
-            } else {
-                appendLog("Auto-verify offline/error: \(error.localizedDescription)")
-            }
+            appendLog("Auto-verify failed: \(error.localizedDescription)")
         }
         isAutoVerifying = false
-    }
-
-    private func revalidateAuthenticatedKey(minInterval: TimeInterval) async {
-        guard isAuthenticated,
-              Date().timeIntervalSince(lastLicenseVerifyAt) >= minInterval,
-              let saved = LicenseAuthService.shared.savedKey()?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !saved.isEmpty else {
-            return
-        }
-
-        do {
-            let result = try await LicenseAuthService.shared.verifySession()
-            applyVerificationResult(result)
-        } catch {
-            let nsErr = error as NSError
-            if nsErr.domain == "License" && nsErr.code == 403 {
-                LicenseAuthService.shared.clearSavedKey()
-                selectedGame = nil
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
-                    isAuthenticated = false
-                }
-                appendLog("Session revoked: \(error.localizedDescription)")
-                showToast("License Revoked")
-            }
-        }
     }
 
     private func authenticateAction() {
@@ -2010,8 +1784,8 @@ struct ContentView: View {
 
         Task {
             do {
-                let result = try await LicenseAuthService.shared.verify(key: trimmed)
-                applyVerificationResult(result)
+                let expiry = try await LicenseAuthService.shared.verify(key: trimmed)
+                applyVerificationExpiry(expiry)
                 withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
                     isAuthenticating = false
                     isAuthenticated = true
