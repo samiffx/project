@@ -663,7 +663,6 @@ struct ContentView: View {
     @State private var toastWorkItem: DispatchWorkItem?
     @State private var mainNavTab = 0
     @State private var logs: [String] = ["Session initialized", "Device support verified"]
-    @State private var showAuthLogs = false
 
     @State private var savedThemeColor: Color = ThemeStorage.loadSavedColor()
     @State private var draftThemeColor: Color = ThemeStorage.loadSavedColor()
@@ -972,36 +971,6 @@ struct ContentView: View {
             .opacity(authCardVisible ? 1 : 0)
             .scaleEffect(authCardVisible ? 1.0 : 0.975)
             .offset(y: authCardVisible ? 0 : 22)
-
-            Button {
-                showAuthLogs = true
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "doc.text.magnifyingglass")
-                    Text("View Logs (\(logs.count))")
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(inkMuted)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(cardSurface)
-                .clipShape(Capsule())
-            }
-            .sheet(isPresented: $showAuthLogs) {
-                NavigationStack {
-                    List(Array(logs.enumerated()), id: \.offset) { _, entry in
-                        Text(entry)
-                            .font(.system(.footnote, design: .monospaced))
-                            .textSelection(.enabled)
-                    }
-                    .navigationTitle("Auth Logs")
-                    .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("Done") { showAuthLogs = false }
-                        }
-                    }
-                }
-            }
 
             Spacer()
             Spacer()
