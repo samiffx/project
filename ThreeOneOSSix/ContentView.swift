@@ -327,6 +327,7 @@ final class LicenseAuthService {
         KeychainHelper.delete(account: "saved_key")
         KeychainHelper.delete(account: "session_token")
         KeychainHelper.delete(account: "session_exp")
+        ThemeStorage.clearLicenseMetadata()
     }
 }
 
@@ -621,12 +622,10 @@ struct FluoriteGameProfile: Identifiable {
     let modules: [FluoriteCategory: [FluoriteModuleItem]]
 }
 
-// MARK: - Theme Persistence Helpers
+// MARK: - Theme Persistence Helpers (Keychain-only License Storage)
 
 private enum ThemeStorage {
     static let hexKey = "fluorite_saved_theme_hex_v1"
-    static let expiresKey = "fluorite_license_expires_epoch_v1"
-    static let lastCheckKey = "fluorite_license_last_check_epoch_v1"
     static let defaultHex = "7538AD"
 
     static func loadSavedColor() -> Color {
@@ -639,31 +638,38 @@ private enum ThemeStorage {
     }
 
     static func loadExpiryDate() -> Date {
-        let saved = UserDefaults.standard.double(forKey: expiresKey)
-        if saved > 0 {
+        if let raw = KeychainHelper.load(account: "license_expires_epoch"),
+           let saved = Double(raw), saved > 0 {
             return Date(timeIntervalSince1970: saved)
         }
         let expiry = Date().addingTimeInterval(30 * 86400)
-        UserDefaults.standard.set(expiry.timeIntervalSince1970, forKey: expiresKey)
+        KeychainHelper.save(String(expiry.timeIntervalSince1970), account: "license_expires_epoch")
         return expiry
     }
 
     static func saveExpiryDate(_ date: Date) {
-        UserDefaults.standard.set(date.timeIntervalSince1970, forKey: expiresKey)
+        KeychainHelper.save(String(date.timeIntervalSince1970), account: "license_expires_epoch")
     }
 
     static func loadLastCheckDate() -> Date {
-        let saved = UserDefaults.standard.double(forKey: lastCheckKey)
-        if saved > 0 {
+        if let raw = KeychainHelper.load(account: "license_last_check_epoch"),
+           let saved = Double(raw), saved > 0 {
             return Date(timeIntervalSince1970: saved)
         }
         let now = Date()
-        UserDefaults.standard.set(now.timeIntervalSince1970, forKey: lastCheckKey)
+        KeychainHelper.save(String(now.timeIntervalSince1970), account: "license_last_check_epoch")
         return now
     }
 
     static func updateLastCheckNow() {
-        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastCheckKey)
+        KeychainHelper.save(String(Date().timeIntervalSince1970), account: "license_last_check_epoch")
+    }
+
+    static func clearLicenseMetadata() {
+        KeychainHelper.delete(account: "license_expires_epoch")
+        KeychainHelper.delete(account: "license_last_check_epoch")
+        UserDefaults.standard.removeObject(forKey: "fluorite_license_expires_epoch_v1")
+        UserDefaults.standard.removeObject(forKey: "fluorite_license_last_check_epoch_v1")
     }
 }
 
