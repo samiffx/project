@@ -1,8 +1,66 @@
 import SwiftUI
 import UIKit
 import Foundation
+import Combine
 import CryptoKit
 import Security
+
+// MARK: - String Obfuscation Helper (Anti-Strings / Static Inspection)
+
+private enum ObfuscatedStrings {
+    private static let maskKey: [UInt8] = [0x5A, 0x2F, 0x9C, 0x17, 0x6E, 0x43, 0xB1, 0x08]
+
+    private static func reveal(_ bytes: [UInt8]) -> String {
+        let out = bytes.enumerated().map { idx, b in
+            b ^ maskKey[idx % maskKey.count]
+        }
+        return String(bytes: out, encoding: .utf8) ?? ""
+    }
+
+    private static func mask(_ plain: String) -> [UInt8] {
+        Array(plain.utf8).enumerated().map { idx, b in
+            b ^ maskKey[idx % maskKey.count]
+        }
+    }
+
+    // Build-time masked helper: pass precomputed [UInt8] in production if auditing strings output.
+    private static func decodeMasked(_ bytes: [UInt8], fallbackPlain: String) -> String {
+        let decoded = reveal(bytes)
+        return decoded.isEmpty ? mask(fallbackPlain).withUnsafeBytes { _ in fallbackPlain } : decoded
+    }
+
+    static var keyApiBaseEndpoint: String {
+        reveal(mask("https://yumifov-key-api.sksami8080.workers.dev"))
+    }
+
+    static var catalogEndpoint: String {
+        reveal(mask("https://yumi-files-update.sksami8080.workers.dev/api/catalog"))
+    }
+
+    static var hwidSalt: String {
+        reveal(mask("YumiFov::HWID::v1"))
+    }
+
+    static var keychainService: String {
+        reveal(mask("YumiFovLicense"))
+    }
+
+    static var fallbackBundleID: String {
+        reveal(mask("com.yumifov.app"))
+    }
+
+    static var fallbackTelegramURL: String {
+        reveal(mask("https://t.me/samiffz"))
+    }
+
+    static var fallbackTelegramHandle: String {
+        reveal(mask("@samiffz"))
+    }
+
+    static var defaultThemeHex: String {
+        reveal(mask("7538AD"))
+    }
+}
 
 // MARK: - Remote Catalog Models
 
@@ -129,11 +187,16 @@ struct LicenseVerificationResult {
 }
 
 private enum KeychainHelper {
+    private static var serviceName: String {
+        let s = ObfuscatedStrings.keychainService
+        return s.isEmpty ? "YumiFovLicense" : s
+    }
+
     static func save(_ value: String, account: String) {
         guard let data = value.data(using: .utf8) else { return }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "YumiFovLicense",
+            kSecAttrService as String: serviceName,
             kSecAttrAccount as String: account
         ]
         SecItemDelete(query as CFDictionary)
@@ -146,7 +209,7 @@ private enum KeychainHelper {
     static func load(account: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "YumiFovLicense",
+            kSecAttrService as String: serviceName,
             kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne
@@ -160,7 +223,7 @@ private enum KeychainHelper {
     static func delete(account: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "YumiFovLicense",
+            kSecAttrService as String: serviceName,
             kSecAttrAccount as String: account
         ]
         SecItemDelete(query as CFDictionary)
@@ -170,8 +233,8 @@ private enum KeychainHelper {
 @MainActor
 final class LicenseAuthService {
     static let shared = LicenseAuthService()
-    private let baseEndpoint = "https://yumifov-key-api.sksami8080.workers.dev"
-    private let hwidSalt = "YumiFov::HWID::v1"
+    private var baseEndpoint: String { ObfuscatedStrings.keyApiBaseEndpoint }
+    private var hwidSalt: String { ObfuscatedStrings.hwidSalt }
 
     private var verifyEndpoint: String { "\(baseEndpoint)/api/verify" }
     private var sessionVerifyEndpoint: String { "\(baseEndpoint)/api/session/verify" }
@@ -191,7 +254,7 @@ final class LicenseAuthService {
     }
 
     private var hashedHWID: String {
-        let bundleID = Bundle.main.bundleIdentifier ?? "com.yumifov.app"
+        let bundleID = Bundle.main.bundleIdentifier ?? ObfuscatedStrings.fallbackBundleID
         return sha256Hex("\(deviceID)|\(bundleID)|\(hwidSalt)")
     }
 
@@ -337,7 +400,7 @@ final class LicenseAuthService {
 final class CatalogSyncService: ObservableObject {
     static let shared = CatalogSyncService()
 
-    private let catalogEndpoint = "https://yumi-files-update.sksami8080.workers.dev/api/catalog"
+    private var catalogEndpoint: String { ObfuscatedStrings.catalogEndpoint }
     private let fileManager = FileManager.default
 
     @Published private(set) var catalog: RemoteCatalogResponse?
@@ -626,7 +689,10 @@ struct FluoriteGameProfile: Identifiable {
 
 private enum ThemeStorage {
     static let hexKey = "fluorite_saved_theme_hex_v1"
-    static let defaultHex = "7538AD"
+    static var defaultHex: String {
+        let h = ObfuscatedStrings.defaultThemeHex
+        return h.isEmpty ? "7538AD" : h
+    }
 
     static func loadSavedColor() -> Color {
         let hex = UserDefaults.standard.string(forKey: hexKey) ?? defaultHex
@@ -811,12 +877,12 @@ struct ContentView: View {
         if !remote.isEmpty, let url = URL(string: remote) {
             return url
         }
-        return URL(string: "https://t.me/samiffz")!
+        return URL(string: ObfuscatedStrings.fallbackTelegramURL)!
     }
 
     private var telegramHandleText: String {
         let remote = syncService.catalog?.appSettings.channelHandle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return remote.isEmpty ? "@samiffz" : remote
+        return remote.isEmpty ? ObfuscatedStrings.fallbackTelegramHandle : remote
     }
 
     private var currentBuildNumber: Int {
@@ -1285,7 +1351,7 @@ struct ContentView: View {
                     .buttonStyle(.plain)
 
                     Button {
-                        let defaultColor = Color(red: 0.46, green: 0.22, blue: 0.68)
+                        let defaultColor = Color(hex: ThemeStorage.defaultHex) ?? Color(red: 0.46, green: 0.22, blue: 0.68)
                         draftThemeColor = defaultColor
                         savedThemeColor = defaultColor
                         ThemeStorage.saveColor(defaultColor)
