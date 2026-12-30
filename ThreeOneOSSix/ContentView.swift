@@ -582,7 +582,7 @@ private extension Color {
     }
 }
 
-// MARK: - Premium Motion Modifiers (Blink-Free Session Fade)
+// MARK: - Premium Motion Modifiers
 
 private struct StaggeredFadeCardModifier: ViewModifier {
     let key: String
@@ -1398,7 +1398,7 @@ struct ContentView: View {
         .modifier(ActivePulseGlowModifier(isActive: isOn, tint: brandPurple))
     }
 
-    // MARK: - Strict Patch Matching, Container Resolution & BackupCenter Integration
+    // MARK: - Patch Matching, Container Resolution & BackupCenter Integration
 
     private func normalizeMatchKey(_ value: String) -> String {
         value.lowercased().filter { $0.isLetter || $0.isNumber }
