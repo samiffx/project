@@ -1768,55 +1768,52 @@ struct ContentView: View {
     }
 
     private func candidateContainerRoots(bundleID: String) -> [String] {
-        let fm = FileManager.default
         var roots: [String] = []
         var seen = Set<String>()
 
         func addRoot(_ path: String?) {
             guard let path, !path.isEmpty else { return }
-            let std = URL(fileURLWithPath: path).standardizedFileURL.path
-            if seen.insert(std).inserted {
-                roots.append(std)
+            let canonical = ContainerDiscoveryMerger.canonicalPath(path)
+            if seen.insert(canonical.lowercased()).inserted {
+                roots.append(canonical)
             }
         }
 
+        // 1. Live MCM / LaunchServices current container
+        addRoot(ContainerStore.currentAppContainerPath(bundleID: bundleID))
+
+        // 2. Full ContainerStore resolver (MCM activate + SandboxAccess grant + snapshot + metadata scan)
         addRoot(ContainerStore.resolveAppContainerPath(bundleID: bundleID))
 
-        if let ownDocs = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
-            let ownContainer = ownDocs.deletingLastPathComponent()
-            let appContainersDir = ownContainer.deletingLastPathComponent()
-            if let entries = try? fm.contentsOfDirectory(at: appContainersDir, includingPropertiesForKeys: nil) {
-                for dir in entries {
-                    let metaPlist = dir.appendingPathComponent(".com.apple.mobile_container_manager.metadata.plist")
-                    if let data = try? Data(contentsOf: metaPlist),
-                       let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-                       let id = plist["MCMMetadataIdentifier"] as? String,
-                       id.caseInsensitiveCompare(bundleID) == .orderedSame {
-                        addRoot(dir.path)
-                    }
-                }
+        // 3. Cached LaunchServices catalog entries
+        if let catalogEntries = ContainerStore.cachedLaunchServicesCatalog()?.entries {
+            for entry in catalogEntries where entry.kind == .application && entry.bundleID == bundleID {
+                addRoot(entry.containerPath)
             }
         }
 
-        let lowerBundle = bundleID.lowercased()
-        let fallbackPrefixes = [
-            "/var/mobile/Containers/Data/Application",
-            "/private/var/mobile/Containers/Data/Application",
-            "/var/containers/Bundle/Application"
-        ]
-        for prefix in fallbackPrefixes {
-            if let entries = try? fm.contentsOfDirectory(atPath: prefix) {
-                for uuidDir in entries {
-                    let full = "\(prefix)/\(uuidDir)"
-                    let meta = "\(full)/.com.apple.mobile_container_manager.metadata.plist"
-                    if fm.fileExists(atPath: meta),
-                       let data = try? Data(contentsOf: URL(fileURLWithPath: meta)),
-                       let str = String(data: data, encoding: .utf8),
-                       str.localizedCaseInsensitiveContains(lowerBundle) {
-                        addRoot(full)
-                    }
-                }
+        // 4. LaunchServices snapshot map
+        if let snapshot = ContainerStore.launchServicesSnapshot() {
+            addRoot(snapshot.containerPath(forBundleID: bundleID))
+        }
+
+        // 5. Enumerate appDataRoot using ContainerStore's traversal grant (works on iOS 26+ when sandbox grant is active)
+        let dirs = ContainerStore.enumerateDirectoriesWithTraversalGrant(path: ContainerStore.appDataRoot)
+        let snapshot = ContainerStore.launchServicesSnapshot()
+        for dir in dirs {
+            let canonical = ContainerDiscoveryMerger.canonicalPath(dir)
+            guard ContainerStore.isApplicationContainerPath(canonical),
+                  !ContainerStore.isMissingContainer(at: canonical) else { continue }
+            if snapshot?.bundleID(forContainerPath: canonical) == bundleID {
+                addRoot(canonical)
+                continue
             }
+            let grant = ContainerStore.grantContainerAccess(canonical)
+            if let meta = ContainerStore.readContainerMetadata(containerPath: canonical),
+               meta.bundleID.caseInsensitiveCompare(bundleID) == .orderedSame {
+                addRoot(canonical)
+            }
+            if grant >= 0 { SandboxAccess.release(grant) }
         }
 
         return roots
@@ -1824,13 +1821,31 @@ struct ContentView: View {
 
     private func resolveRelativeTarget(relative: String, under containerRoot: String) -> [String] {
         let fm = FileManager.default
-        let normalized = relative.replacingOccurrences(of: "\\", with: "/").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let normalized = relative
+            .replacingOccurrences(of: "\\", with: "/")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let lower = normalized.lowercased()
-        let docsDir = URL(fileURLWithPath: containerRoot, isDirectory: true).appendingPathComponent("Documents", isDirectory: true)
+        let rootURL = URL(fileURLWithPath: containerRoot, isDirectory: true)
+        let docsDir = rootURL.appendingPathComponent("Documents", isDirectory: true)
 
-        let stripped = lower.hasPrefix("documents/")
-            ? String(normalized.dropFirst("documents/".count))
-            : normalized
+        let stripped: String
+        if lower.hasPrefix("documents/") {
+            stripped = String(normalized.dropFirst("documents/".count))
+        } else if lower.hasPrefix("library/") || lower.hasPrefix("tmp/") || lower.hasPrefix("appdata/") {
+            let candidate = rootURL.appendingPathComponent(normalized).standardizedFileURL.path
+            var results = [candidate]
+            let parentURL = URL(fileURLWithPath: candidate).deletingLastPathComponent()
+            let wantedName = URL(fileURLWithPath: candidate).lastPathComponent.lowercased()
+            if let siblings = try? fm.contentsOfDirectory(at: parentURL, includingPropertiesForKeys: nil) {
+                for item in siblings where item.lastPathComponent.lowercased() == wantedName {
+                    let matchPath = item.standardizedFileURL.path
+                    if !results.contains(matchPath) { results.append(matchPath) }
+                }
+            }
+            return results
+        } else {
+            stripped = normalized
+        }
 
         let primary = docsDir.appendingPathComponent(stripped).standardizedFileURL.path
         var results = [primary]
@@ -1899,6 +1914,24 @@ struct ContentView: View {
         return docs.appendingPathComponent("YumiFovCache/staged/\(safeBundle)/\(safePatchId)", isDirectory: true)
     }
 
+    private func withContainerGrants<T>(
+        roots: [String],
+        bundleID: String,
+        operation: () throws -> T
+    ) throws -> T {
+        var handles: [Int64] = []
+        for root in roots {
+            var err: NSString?
+            _ = MCMActivateContainerPath(2, bundleID, false, &err)
+            let h = ContainerStore.grantContainerAccess(root)
+            if h >= 0 { handles.append(h) }
+        }
+        defer {
+            for h in handles { SandboxAccess.release(h) }
+        }
+        return try operation()
+    }
+
     @discardableResult
     private func applyPatchFile(_ fileURL: URL, for patch: RemotePatchItem, fallbackBundleID: String) throws -> String {
         let fm = FileManager.default
@@ -1910,13 +1943,34 @@ struct ContentView: View {
 
         var replacedCount = 0
         var replaceErrors: [String] = []
+        let patchData = try Data(contentsOf: fileURL, options: .mappedIfSafe)
 
-        for targetURL in targets where fm.fileExists(atPath: targetURL.path) {
-            do {
-                _ = try FileReplacementService.replace(target: targetURL, with: fileURL, fileManager: fm)
-                replacedCount += 1
-            } catch {
-                replaceErrors.append("\(targetURL.lastPathComponent): \(error.localizedDescription)")
+        try withContainerGrants(roots: roots, bundleID: effectiveBundle) {
+            for targetURL in targets {
+                let parentDir = targetURL.deletingLastPathComponent()
+                let parentGrant = ContainerStore.grantContainerAccess(parentDir.path)
+                defer { if parentGrant >= 0 { SandboxAccess.release(parentGrant) } }
+
+                guard fm.fileExists(atPath: targetURL.path) else { continue }
+                do {
+                    _ = try FileReplacementService.replace(target: targetURL, with: fileURL, fileManager: fm)
+                    replacedCount += 1
+                } catch {
+                    // Fallback to VerifiedFileWriter (in-place write with BackupCenter snapshot + journal)
+                    do {
+                        _ = try VerifiedFileWriter.write(
+                            patchData,
+                            to: targetURL,
+                            feature: .patch,
+                            reason: "patch \(patch.name)",
+                            containerPath: roots.first,
+                            bundleID: effectiveBundle
+                        )
+                        replacedCount += 1
+                    } catch let writeErr {
+                        replaceErrors.append("\(targetURL.lastPathComponent): \(writeErr.localizedDescription)")
+                    }
+                }
             }
         }
 
@@ -1934,7 +1988,10 @@ struct ContentView: View {
             return "Replaced \(replacedCount) target file(s) for \(patch.name)."
         }
         if roots.isEmpty {
-            return "Container not resolved for \(effectiveBundle) on iOS \(UIDevice.current.systemVersion); staged \(patch.name) locally."
+            let sbStatus = KernelExploit.requiresSandboxEscape
+                ? (KernelExploit.hasSandboxAccess() ? "sandbox=OK" : "sandbox=DENIED")
+                : "sandbox=N/A"
+            return "Container not resolved for \(effectiveBundle) on iOS \(UIDevice.current.systemVersion) [\(sbStatus)]; staged \(patch.name) locally."
         }
         return "Target file not found in \(roots.count) container(s); staged \(patch.name) locally."
     }
@@ -1942,22 +1999,28 @@ struct ContentView: View {
     @discardableResult
     private func restorePatch(for patch: RemotePatchItem, fallbackBundleID: String) -> String {
         let fm = FileManager.default
+        let effectiveBundle = patch.bundleId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? fallbackBundleID
+            : patch.bundleId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let roots = candidateContainerRoots(bundleID: effectiveBundle)
         let targetPaths = Set(resolvedTargetPaths(for: patch, fallbackBundleID: fallbackBundleID))
         let backupCenter = BackupCenter.shared
         let allRecords = backupCenter.records()
         var restoredCount = 0
         var restoreErrors: [String] = []
 
-        for path in targetPaths {
-            let matching = allRecords.filter { URL(fileURLWithPath: $0.targetPath).standardizedFileURL.path == path }
-            let candidate = matching.filter { $0.kind == .original }.sorted { $0.createdAt < $1.createdAt }.first
-                ?? matching.sorted { $0.createdAt > $1.createdAt }.first
-            if let record = candidate {
-                do {
-                    try backupCenter.restore(record)
-                    restoredCount += 1
-                } catch {
-                    restoreErrors.append("\(URL(fileURLWithPath: path).lastPathComponent): \(error.localizedDescription)")
+        _ = try? withContainerGrants(roots: roots, bundleID: effectiveBundle) {
+            for path in targetPaths {
+                let matching = allRecords.filter { URL(fileURLWithPath: $0.targetPath).standardizedFileURL.path == path }
+                let candidate = matching.filter { $0.kind == .original }.sorted { $0.createdAt < $1.createdAt }.first
+                    ?? matching.sorted { $0.createdAt > $1.createdAt }.first
+                if let record = candidate {
+                    do {
+                        try backupCenter.restore(record)
+                        restoredCount += 1
+                    } catch {
+                        restoreErrors.append("\(URL(fileURLWithPath: path).lastPathComponent): \(error.localizedDescription)")
+                    }
                 }
             }
         }
