@@ -473,6 +473,173 @@ final class CatalogSyncService: ObservableObject {
     }
 }
 
+// MARK: - Verified Versions View (Exact Match to Reference Image)
+
+private struct VerifiedVersionBadgeRow: Identifiable {
+    let id = UUID()
+    let range: String
+    let label: String
+    let textColor: Color
+    let bgColor: Color
+}
+
+private struct VerifiedVersionGroup: Identifiable {
+    let id = UUID()
+    let title: String
+    let rows: [VerifiedVersionBadgeRow]
+}
+
+struct VerifiedVersionsSheetView: View {
+    @Environment(\.dismiss) private var dismiss
+    let currentIOSVersion: String
+    let isSupported: Bool
+
+    private let badgeGold = Color(red: 0.96, green: 0.72, blue: 0.22)
+    private let badgePurple = Color(red: 0.72, green: 0.56, blue: 0.96)
+    private let badgeTeal = Color(red: 0.24, green: 0.80, blue: 0.76)
+    private let badgeRed = Color(red: 0.95, green: 0.36, blue: 0.38)
+    private let badgeBlue = Color(red: 0.24, green: 0.64, blue: 0.98)
+    private let badgeGray = Color(red: 0.64, green: 0.65, blue: 0.70)
+    private let badgeIndigo = Color(red: 0.44, green: 0.48, blue: 0.98)
+
+    private var groups: [VerifiedVersionGroup] {
+        [
+            .init(title: "iOS 15", rows: [
+                .init(range: "15.0–15.7.x", label: "MHA", textColor: badgeGold, bgColor: badgeGold.opacity(0.18))
+            ]),
+            .init(title: "iOS 16", rows: [
+                .init(range: "16.0–16.7.x", label: "MHA / TrollStore", textColor: badgeGold, bgColor: badgeGold.opacity(0.18))
+            ]),
+            .init(title: "iOS 17", rows: [
+                .init(range: "17.0–17.7.x", label: "Kernel", textColor: badgePurple, bgColor: badgePurple.opacity(0.18))
+            ]),
+            .init(title: "iOS 18", rows: [
+                .init(range: "18.0–18.7.1", label: "Kernel", textColor: badgePurple, bgColor: badgePurple.opacity(0.18)),
+                .init(range: "18.7.2–18.7.10", label: "AirLift", textColor: badgeTeal, bgColor: badgeTeal.opacity(0.18)),
+                .init(range: "18.0–18.7.x", label: "hotd0g", textColor: badgeRed, bgColor: badgeRed.opacity(0.18))
+            ]),
+            .init(title: "iOS 26", rows: [
+                .init(range: "26.0–26.6.1", label: "bad_query", textColor: badgeBlue, bgColor: badgeBlue.opacity(0.18)),
+                .init(range: "26.6.2–26.7.2", label: "worse_query", textColor: badgeGray, bgColor: badgeGray.opacity(0.20)),
+                .init(range: "26.0–26.7.x", label: "hotd0g", textColor: badgeRed, bgColor: badgeRed.opacity(0.18)),
+                .init(range: "26.7.3+", label: "AirLift", textColor: badgeTeal, bgColor: badgeTeal.opacity(0.18))
+            ]),
+            .init(title: "iOS 27", rows: [
+                .init(range: "27.0–27.2.1", label: "worse_query", textColor: badgeGray, bgColor: badgeGray.opacity(0.20)),
+                .init(range: "27.3 beta 2+ / RC", label: "hotd0g", textColor: badgeRed, bgColor: badgeRed.opacity(0.18))
+            ]),
+            .init(title: "iOS 27.3", rows: [
+                .init(range: "27.3.0 beta 1", label: "24C5037i", textColor: badgeIndigo, bgColor: badgeIndigo.opacity(0.18))
+            ])
+        ]
+    }
+
+    var body: some View {
+        ZStack {
+            Color(red: 0.09, green: 0.09, blue: 0.12).ignoresSafeArea()
+
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        Text("VERIFIED VERSIONS")
+                            .font(.subheadline.weight(.semibold))
+                            .tracking(0.6)
+                            .foregroundStyle(Color(white: 0.68))
+
+                        Spacer()
+
+                        Button("Done") {
+                            dismiss()
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color(red: 0.28, green: 0.85, blue: 0.45))
+                    }
+                    .padding(.horizontal, 6)
+
+                    VStack(spacing: 0) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Current version")
+                                    .font(.title3.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                Text("iOS \(currentIOSVersion)")
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(Color(white: 0.62))
+                            }
+
+                            Spacer()
+
+                            HStack(spacing: 8) {
+                                Image(systemName: isSupported ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(isSupported ? Color(red: 0.22, green: 0.88, blue: 0.42) : Color(red: 0.96, green: 0.34, blue: 0.36))
+                                Text(isSupported ? "Supported" : "Not Supported")
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(isSupported ? Color(red: 0.22, green: 0.88, blue: 0.42) : Color(red: 0.96, green: 0.34, blue: 0.36))
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background((isSupported ? Color.green : Color.red).opacity(0.18))
+                            .clipShape(Capsule())
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 16)
+
+                        Divider().overlay(Color.white.opacity(0.10))
+
+                        ForEach(Array(groups.enumerated()), id: \.element.id) { idx, group in
+                            HStack(alignment: .top, spacing: 12) {
+                                Text(group.title)
+                                    .font(.title3.weight(.bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 90, alignment: .leading)
+                                    .padding(.top, 2)
+
+                                VStack(alignment: .trailing, spacing: 10) {
+                                    ForEach(group.rows) { row in
+                                        HStack(spacing: 10) {
+                                            Text(row.range)
+                                                .font(.subheadline.weight(.medium))
+                                                .foregroundStyle(Color(white: 0.68))
+
+                                            Text(row.label)
+                                                .font(.subheadline.weight(.bold))
+                                                .foregroundStyle(row.textColor)
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 5)
+                                                .background(row.bgColor)
+                                                .clipShape(Capsule())
+                                        }
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                            }
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 14)
+
+                            if idx < groups.count - 1 {
+                                Divider()
+                                    .overlay(Color.white.opacity(0.10))
+                                    .padding(.horizontal, 18)
+                            }
+                        }
+                    }
+                    .background(Color(red: 0.14, green: 0.14, blue: 0.17))
+                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                    )
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 18)
+                .padding(.bottom, 28)
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
 // MARK: - Fluorite UI Models
 
 struct FluoriteModuleItem: Identifiable {
@@ -667,6 +834,7 @@ struct ContentView: View {
     @State private var toastMessage: String?
     @State private var toastWorkItem: DispatchWorkItem?
     @State private var mainNavTab = 0
+    @State private var showVerifiedVersions = false
     @State private var logs: [String] = ["Session initialized", "Device support verified"]
 
     @State private var savedThemeColor: Color = ThemeStorage.loadSavedColor()
@@ -686,6 +854,32 @@ struct ContentView: View {
 
     private var brandPurple: Color { savedThemeColor }
     private var borderTint: Color { savedThemeColor.opacity(0.24) }
+
+    private var currentIOSVersion: String {
+        UIDevice.current.systemVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var deviceModelLabel: String {
+        "\(UIDevice.current.model) · iOS \(currentIOSVersion)"
+    }
+
+    private var isDeviceVersionSupported: Bool {
+        let parts = currentIOSVersion.split(separator: ".").compactMap { Int($0) }
+        guard let major = parts.first else { return false }
+        let minor = parts.count > 1 ? parts[1] : 0
+        let patch = parts.count > 2 ? parts[2] : 0
+
+        switch major {
+        case 15, 16, 17, 18, 26:
+            return true
+        case 27:
+            if minor < 3 { return true }
+            if minor == 3 && patch <= 1 { return true }
+            return false
+        default:
+            return false
+        }
+    }
 
     private var hasValidSession: Bool {
         isAuthenticated
@@ -791,6 +985,12 @@ struct ContentView: View {
             }
         }
         .preferredColorScheme(.light)
+        .sheet(isPresented: $showVerifiedVersions) {
+            VerifiedVersionsSheetView(
+                currentIOSVersion: currentIOSVersion,
+                isSupported: isDeviceVersionSupported
+            )
+        }
         .animation(.spring(response: 0.42, dampingFraction: 0.84), value: hasValidSession)
         .animation(.spring(response: 0.42, dampingFraction: 0.84), value: selectedGame?.id)
         .animation(.spring(response: 0.34, dampingFraction: 0.82), value: toastMessage)
@@ -855,12 +1055,12 @@ struct ContentView: View {
                     .foregroundStyle(inkMuted)
 
                 HStack(spacing: 6) {
-                    Text("iPhone · iOS 18.5")
+                    Text(deviceModelLabel)
                         .foregroundStyle(brandPurple)
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                    Text("Device Support")
-                        .foregroundStyle(inkMuted)
+                    Image(systemName: isDeviceVersionSupported ? "checkmark.circle.fill" : "xmark.circle.fill")
+                        .foregroundStyle(isDeviceVersionSupported ? .green : .red)
+                    Text(isDeviceVersionSupported ? "Device Supported" : "Not Supported")
+                        .foregroundStyle(isDeviceVersionSupported ? inkMuted : .red)
                 }
                 .font(.caption.weight(.semibold))
                 .padding(.top, 2)
@@ -1203,6 +1403,14 @@ struct ContentView: View {
             .buttonStyle(.plain)
             .modifier(StaggeredFadeCardModifier(key: "settings.support", index: 2, animatedKeys: $animatedCardKeys))
 
+            Button("VERIFIED VERSIONS") {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                showVerifiedVersions = true
+            }
+            .font(.headline).foregroundStyle(brandPurple).frame(maxWidth: .infinity).padding()
+            .background(cardSurface).clipShape(RoundedRectangle(cornerRadius: 16))
+            .modifier(StaggeredFadeCardModifier(key: "settings.verifiedversions", index: 3, animatedKeys: $animatedCardKeys))
+
             Button("Sync Remote Catalog Now") {
                 Task {
                     await syncService.syncCatalog(downloadPatches: true, forceRefresh: true)
@@ -1213,7 +1421,7 @@ struct ContentView: View {
             }
             .font(.headline).foregroundStyle(brandPurple).frame(maxWidth: .infinity).padding()
             .background(cardSurface).clipShape(RoundedRectangle(cornerRadius: 16))
-            .modifier(StaggeredFadeCardModifier(key: "settings.sync", index: 3, animatedKeys: $animatedCardKeys))
+            .modifier(StaggeredFadeCardModifier(key: "settings.sync", index: 4, animatedKeys: $animatedCardKeys))
 
             Button("Lock / Sign Out Key") {
                 LicenseAuthService.shared.clearSavedKey()
@@ -1223,7 +1431,7 @@ struct ContentView: View {
             }
             .font(.headline).foregroundStyle(inkDark).frame(maxWidth: .infinity).padding()
             .background(cardSurface).clipShape(RoundedRectangle(cornerRadius: 16))
-            .modifier(StaggeredFadeCardModifier(key: "settings.lock", index: 4, animatedKeys: $animatedCardKeys))
+            .modifier(StaggeredFadeCardModifier(key: "settings.lock", index: 5, animatedKeys: $animatedCardKeys))
         }
     }
 
