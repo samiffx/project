@@ -473,7 +473,7 @@ final class CatalogSyncService: ObservableObject {
     }
 }
 
-// MARK: - Verified Versions View (Exact Match to Reference Image)
+// MARK: - Verified Versions View
 
 private struct VerifiedVersionBadgeRow: Identifiable {
     let id = UUID()
@@ -1767,12 +1767,92 @@ struct ContentView: View {
         appendLog("Reset all modules for \(game.name)")
     }
 
+    private func candidateContainerRoots(bundleID: String) -> [String] {
+        let fm = FileManager.default
+        var roots: [String] = []
+        var seen = Set<String>()
+
+        func addRoot(_ path: String?) {
+            guard let path, !path.isEmpty else { return }
+            let std = URL(fileURLWithPath: path).standardizedFileURL.path
+            if seen.insert(std).inserted {
+                roots.append(std)
+            }
+        }
+
+        addRoot(ContainerStore.resolveAppContainerPath(bundleID: bundleID))
+
+        if let ownDocs = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
+            let ownContainer = ownDocs.deletingLastPathComponent()
+            let appContainersDir = ownContainer.deletingLastPathComponent()
+            if let entries = try? fm.contentsOfDirectory(at: appContainersDir, includingPropertiesForKeys: nil) {
+                for dir in entries {
+                    let metaPlist = dir.appendingPathComponent(".com.apple.mobile_container_manager.metadata.plist")
+                    if let data = try? Data(contentsOf: metaPlist),
+                       let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+                       let id = plist["MCMMetadataIdentifier"] as? String,
+                       id.caseInsensitiveCompare(bundleID) == .orderedSame {
+                        addRoot(dir.path)
+                    }
+                }
+            }
+        }
+
+        let lowerBundle = bundleID.lowercased()
+        let fallbackPrefixes = [
+            "/var/mobile/Containers/Data/Application",
+            "/private/var/mobile/Containers/Data/Application",
+            "/var/containers/Bundle/Application"
+        ]
+        for prefix in fallbackPrefixes {
+            if let entries = try? fm.contentsOfDirectory(atPath: prefix) {
+                for uuidDir in entries {
+                    let full = "\(prefix)/\(uuidDir)"
+                    let meta = "\(full)/.com.apple.mobile_container_manager.metadata.plist"
+                    if fm.fileExists(atPath: meta),
+                       let data = try? Data(contentsOf: URL(fileURLWithPath: meta)),
+                       let str = String(data: data, encoding: .utf8),
+                       str.localizedCaseInsensitiveContains(lowerBundle) {
+                        addRoot(full)
+                    }
+                }
+            }
+        }
+
+        return roots
+    }
+
+    private func resolveRelativeTarget(relative: String, under containerRoot: String) -> [String] {
+        let fm = FileManager.default
+        let normalized = relative.replacingOccurrences(of: "\\", with: "/").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let lower = normalized.lowercased()
+        let docsDir = URL(fileURLWithPath: containerRoot, isDirectory: true).appendingPathComponent("Documents", isDirectory: true)
+
+        let stripped = lower.hasPrefix("documents/")
+            ? String(normalized.dropFirst("documents/".count))
+            : normalized
+
+        let primary = docsDir.appendingPathComponent(stripped).standardizedFileURL.path
+        var results = [primary]
+
+        let parentURL = URL(fileURLWithPath: primary).deletingLastPathComponent()
+        let wantedName = URL(fileURLWithPath: primary).lastPathComponent.lowercased()
+        if let siblings = try? fm.contentsOfDirectory(at: parentURL, includingPropertiesForKeys: nil) {
+            for item in siblings where item.lastPathComponent.lowercased() == wantedName {
+                let matchPath = item.standardizedFileURL.path
+                if !results.contains(matchPath) {
+                    results.append(matchPath)
+                }
+            }
+        }
+        return results
+    }
+
     private func resolvedTargetPaths(for patch: RemotePatchItem, fallbackBundleID: String) -> [String] {
         let fm = FileManager.default
-        let ownDocsURL = fm.urls(for: .documentDirectory, in: .userDomainMask).first
         let rawBundleID = patch.bundleId.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveBundleID = rawBundleID.isEmpty ? fallbackBundleID : rawBundleID
-        let containerRootPath: String? = effectiveBundleID.isEmpty ? nil : ContainerStore.resolveAppContainerPath(bundleID: effectiveBundleID)
+        let roots = effectiveBundleID.isEmpty ? [] : candidateContainerRoots(bundleID: effectiveBundleID)
 
         let rawTargets = [patch.targetPath1, patch.targetPath2]
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -1784,26 +1864,24 @@ struct ContentView: View {
                 resolved.append(URL(fileURLWithPath: raw).standardizedFileURL.path)
                 continue
             }
-            let normalized = raw.replacingOccurrences(of: "\\", with: "/")
-            let lower = normalized.lowercased()
-            if let containerRootPath {
-                if lower.hasPrefix("documents/") {
-                    let relative = String(normalized.dropFirst("documents/".count))
-                    resolved.append(URL(fileURLWithPath: containerRootPath, isDirectory: true).appendingPathComponent("Documents", isDirectory: true).appendingPathComponent(relative).standardizedFileURL.path)
-                } else {
-                    resolved.append(URL(fileURLWithPath: containerRootPath, isDirectory: true).appendingPathComponent(normalized).standardizedFileURL.path)
+            if !roots.isEmpty {
+                for root in roots {
+                    resolved.append(contentsOf: resolveRelativeTarget(relative: raw, under: root))
                 }
-                continue
-            }
-            if lower.hasPrefix("documents/"), let ownDocsURL {
-                let relative = String(normalized.dropFirst("documents/".count))
-                resolved.append(ownDocsURL.appendingPathComponent(relative).standardizedFileURL.path)
+            } else if let ownDocs = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
+                let cleaned = raw.replacingOccurrences(of: "\\", with: "/")
+                let rel = cleaned.lowercased().hasPrefix("documents/")
+                    ? String(cleaned.dropFirst("documents/".count))
+                    : cleaned
+                resolved.append(ownDocs.appendingPathComponent(rel).standardizedFileURL.path)
             }
         }
 
         var unique: [String] = []
         var seen = Set<String>()
-        for path in resolved where seen.insert(path).inserted { unique.append(path) }
+        for path in resolved where seen.insert(path).inserted {
+            unique.append(path)
+        }
         return unique
     }
 
@@ -1824,7 +1902,12 @@ struct ContentView: View {
     @discardableResult
     private func applyPatchFile(_ fileURL: URL, for patch: RemotePatchItem, fallbackBundleID: String) throws -> String {
         let fm = FileManager.default
+        let effectiveBundle = patch.bundleId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? fallbackBundleID
+            : patch.bundleId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let roots = candidateContainerRoots(bundleID: effectiveBundle)
         let targets = resolvedTargetURLs(for: patch, fallbackBundleID: fallbackBundleID)
+
         var replacedCount = 0
         var replaceErrors: [String] = []
 
@@ -1844,10 +1927,16 @@ struct ContentView: View {
         if fm.fileExists(atPath: stagedURL.path) { try fm.removeItem(at: stagedURL) }
         try fm.copyItem(at: fileURL, to: stagedURL)
 
-        if !replaceErrors.isEmpty { return "Staged \(patch.name); replace failed: \(replaceErrors.joined(separator: "; "))" }
-        if replacedCount > 0 { return "Replaced \(replacedCount) target file(s) for \(patch.name)." }
-        if !targets.isEmpty { return "Target file not found; staged \(patch.name) locally." }
-        return "Staged \(patch.name) locally."
+        if !replaceErrors.isEmpty {
+            return "Staged \(patch.name); replace failed: \(replaceErrors.joined(separator: "; "))"
+        }
+        if replacedCount > 0 {
+            return "Replaced \(replacedCount) target file(s) for \(patch.name)."
+        }
+        if roots.isEmpty {
+            return "Container not resolved for \(effectiveBundle) on iOS \(UIDevice.current.systemVersion); staged \(patch.name) locally."
+        }
+        return "Target file not found in \(roots.count) container(s); staged \(patch.name) locally."
     }
 
     @discardableResult
