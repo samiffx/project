@@ -499,8 +499,9 @@ struct VerifiedVersionsSheetView: View {
     private let badgeTeal = Color(red: 0.24, green: 0.80, blue: 0.76)
     private let badgeRed = Color(red: 0.95, green: 0.36, blue: 0.38)
     private let badgeBlue = Color(red: 0.24, green: 0.64, blue: 0.98)
-    private let badgeGray = Color(red: 0.64, green: 0.65, blue: 0.70)
+    private let badgeAmber = Color(red: 0.98, green: 0.58, blue: 0.24)
     private let badgeIndigo = Color(red: 0.44, green: 0.48, blue: 0.98)
+    private let badgeMint = Color(red: 0.24, green: 0.86, blue: 0.56)
 
     private var groups: [VerifiedVersionGroup] {
         [
@@ -520,16 +521,19 @@ struct VerifiedVersionsSheetView: View {
             ]),
             .init(title: "iOS 26", rows: [
                 .init(range: "26.0–26.6.1", label: "bad_query", textColor: badgeBlue, bgColor: badgeBlue.opacity(0.18)),
-                .init(range: "26.6.2–26.7.2", label: "worse_query", textColor: badgeGray, bgColor: badgeGray.opacity(0.20)),
+                .init(range: "26.6.2–26.7.2", label: "worse_query", textColor: badgeAmber, bgColor: badgeAmber.opacity(0.20)),
                 .init(range: "26.0–26.7.x", label: "hotd0g", textColor: badgeRed, bgColor: badgeRed.opacity(0.18)),
                 .init(range: "26.7.3+", label: "AirLift", textColor: badgeTeal, bgColor: badgeTeal.opacity(0.18))
             ]),
             .init(title: "iOS 27", rows: [
-                .init(range: "27.0–27.2.1", label: "worse_query", textColor: badgeGray, bgColor: badgeGray.opacity(0.20)),
+                .init(range: "27.0–27.2.1", label: "worse_query", textColor: badgeAmber, bgColor: badgeAmber.opacity(0.20)),
                 .init(range: "27.3 beta 2+ / RC", label: "hotd0g", textColor: badgeRed, bgColor: badgeRed.opacity(0.18))
             ]),
             .init(title: "iOS 27.3", rows: [
                 .init(range: "27.3.0 beta 1", label: "24C5037i", textColor: badgeIndigo, bgColor: badgeIndigo.opacity(0.18))
+            ]),
+            .init(title: "iOS 27.3.1", rows: [
+                .init(range: "27.3.1", label: "zero-day", textColor: badgeMint, bgColor: badgeMint.opacity(0.18))
             ])
         ]
     }
@@ -592,7 +596,7 @@ struct VerifiedVersionsSheetView: View {
                                 Text(group.title)
                                     .font(.title3.weight(.bold))
                                     .foregroundStyle(.white)
-                                    .frame(width: 90, alignment: .leading)
+                                    .frame(width: 96, alignment: .leading)
                                     .padding(.top, 2)
 
                                 VStack(alignment: .trailing, spacing: 10) {
@@ -893,6 +897,10 @@ struct ContentView: View {
         return URL(string: "https://t.me/samiffz")!
     }
 
+    private var whatsappChatURL: URL {
+        URL(string: "https://wa.me/message/XHV4X34TWY77P1")!
+    }
+
     private var telegramHandleText: String {
         let remote = syncService.catalog?.appSettings.channelHandle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return remote.isEmpty ? "@samiffz" : remote
@@ -1133,36 +1141,76 @@ struct ContentView: View {
                 }
                 .disabled(isAuthenticating || isAutoVerifying)
 
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    UIApplication.shared.open(telegramChatURL)
-                } label: {
+                VStack(spacing: 8) {
                     HStack(spacing: 10) {
-                        Image(systemName: "paperplane.fill")
-                            .font(.subheadline.weight(.semibold))
-                        Text("Buy Key")
-                            .font(.subheadline.weight(.bold))
-                        Spacer()
-                        Text(telegramHandleText)
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(brandPurple.opacity(0.10))
-                            .clipShape(Capsule())
-                        Image(systemName: "arrow.up.right")
-                            .font(.caption.weight(.bold))
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            UIApplication.shared.open(telegramChatURL)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "paperplane.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("Telegram")
+                                        .font(.caption.weight(.bold))
+                                    Text(telegramHandleText)
+                                        .font(.caption2.weight(.semibold))
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 2)
+                                Image(systemName: "arrow.up.right")
+                                    .font(.caption.weight(.bold))
+                            }
+                            .foregroundStyle(brandPurple)
+                            .padding(.horizontal, 12)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 48)
+                            .background(Color(red: 0.96, green: 0.94, blue: 1.0))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(brandPurple.opacity(0.32), lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            UIApplication.shared.open(whatsappChatURL)
+                        } label: {
+                            let waGreen = Color(red: 0.10, green: 0.62, blue: 0.34)
+                            HStack(spacing: 8) {
+                                Image(systemName: "message.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("WhatsApp")
+                                        .font(.caption.weight(.bold))
+                                    Text("Chat")
+                                        .font(.caption2.weight(.semibold))
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 2)
+                                Image(systemName: "arrow.up.right")
+                                    .font(.caption.weight(.bold))
+                            }
+                            .foregroundStyle(waGreen)
+                            .padding(.horizontal, 12)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 48)
+                            .background(Color(red: 0.93, green: 0.99, blue: 0.95))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(waGreen.opacity(0.32), lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .foregroundStyle(brandPurple)
-                    .padding(.horizontal, 14)
-                    .frame(height: 46)
-                    .background(Color(red: 0.96, green: 0.94, blue: 1.0))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(brandPurple.opacity(0.32), lineWidth: 1)
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                    Text("Buy Key")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(inkMuted)
                 }
-                .buttonStyle(.plain)
             }
             .padding(18)
             .background(cardSurface)
@@ -1202,13 +1250,13 @@ struct ContentView: View {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack {
-                        Text(mainNavTab == 0 ? "Pick Your Game" : (mainNavTab == 1 ? "Logs" : "Settings"))
+                        Text(mainNavTab == 0 ? "Pick Your Game" : (mainNavTab == 1 ? "Settings" : "Logs"))
                             .font(.system(size: 32, weight: .bold))
                             .foregroundStyle(inkDark)
 
                         Spacer()
 
-                        if mainNavTab == 1 {
+                        if mainNavTab == 2 {
                             Button {
                                 Task {
                                     await syncService.syncCatalog(downloadPatches: true, forceRefresh: true)
@@ -1289,6 +1337,8 @@ struct ContentView: View {
                             }
                         }
                     } else if mainNavTab == 1 {
+                        settingsTabContent
+                    } else {
                         VStack(alignment: .leading, spacing: 10) {
                             if let err = syncService.lastSyncError {
                                 policyNoticeCard(text: "Sync Notice: \(err)", color: .orange)
@@ -1304,8 +1354,6 @@ struct ContentView: View {
                                     .modifier(StaggeredFadeCardModifier(key: "logs.row.\(idx)", index: idx, animatedKeys: $animatedCardKeys))
                             }
                         }
-                    } else {
-                        settingsTabContent
                     }
                 }
                 .padding(.horizontal, 18)
@@ -1836,8 +1884,8 @@ struct ContentView: View {
     private var floatingMainTabBar: some View {
         HStack(spacing: 28) {
             tabButton(title: "Games", icon: "gamecontroller.fill", active: mainNavTab == 0) { withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { mainNavTab = 0 } }
-            tabButton(title: "Logs", icon: "doc.text.fill", active: mainNavTab == 1) { withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { mainNavTab = 1 } }
-            tabButton(title: "Settings", icon: "slider.horizontal.3", active: mainNavTab == 2) { withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { mainNavTab = 2 } }
+            tabButton(title: "Settings", icon: "slider.horizontal.3", active: mainNavTab == 1) { withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { mainNavTab = 1 } }
+            tabButton(title: "Logs", icon: "doc.text.fill", active: mainNavTab == 2) { withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { mainNavTab = 2 } }
         }
         .padding(.horizontal, 28).padding(.vertical, 12).background(cardSurface)
         .overlay(Capsule().stroke(borderTint, lineWidth: 1)).clipShape(Capsule())
