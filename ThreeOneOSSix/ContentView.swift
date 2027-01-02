@@ -149,12 +149,7 @@ enum ContainerStore {
         }
 
         let liveCurrentPath = currentAppContainerPath(bundleID: bundleID)
-        let validLiveCurrentPath: String? = {
-            guard let path = liveCurrentPath, !isMissingContainer(at: path) else {
-                return nil
-            }
-            return path
-        }()
+        let liveCurrentIsMissing = liveCurrentPath.map { isMissingContainer(at: $0) } ?? false
 
         func readableIdentity(_ path: String) -> ContainerPathCache.Identity? {
             guard !isMissingContainer(at: path),
@@ -180,14 +175,19 @@ enum ContainerStore {
             return readableIdentity(path)
         }
 
+        // Preserve valid readable cache even if live hint is missing or invalid.
         if let cached = resolvedPathCache.path(
             for: bundleID,
-            currentPath: validLiveCurrentPath,
+            currentPath: liveCurrentIsMissing ? nil : liveCurrentPath,
             validate: { path, identity in
                 !isMissingContainer(at: path) && accessibleIdentity(path) == identity
             }
         ) {
-            log("patch: validated cached container hit \(bundleID)")
+            if liveCurrentIsMissing, let liveCurrentPath, liveCurrentPath != cached {
+                log("patch: ignoring invalid live hint \(liveCurrentPath) for \(bundleID); keeping cached \(cached)")
+            } else {
+                log("patch: validated cached container hit \(bundleID)")
+            }
             return cached
         }
 
@@ -205,7 +205,7 @@ enum ContainerStore {
             return canonical
         }
 
-        if let currentPath = validLiveCurrentPath {
+        if let currentPath = liveCurrentPath, !liveCurrentIsMissing {
             return cacheAndReturn(currentPath)
         }
 
