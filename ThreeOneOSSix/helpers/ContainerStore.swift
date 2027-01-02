@@ -103,8 +103,6 @@ enum ContainerStore {
         )
     }()
 
-    // Persist successful identities across launches. Every reuse validates the
-    // directory inode; an explicit app-list refresh clears both cache layers.
     private static func containerPathIdentity(_ path: String) -> ContainerPathCache.Identity? {
         guard isApplicationContainerPath(path) else { return nil }
         var info = stat()
@@ -122,11 +120,7 @@ enum ContainerStore {
         resolvedPathCache.store(bundleID: bundleID, path: canonical, identity: identity)
     }
 
-    /// Query live services before consulting persisted directory identities.
-    /// The old UUID can remain on disk after uninstall and still pass stat().
     static func currentAppContainerPath(bundleID: String) -> String? {
-        // The container daemon owns the live UUID association; a LaunchServices
-        // proxy can briefly retain the previous installation's data URL.
         var error: NSString?
         if let path = MCMContainerPathForIdentifier(2, bundleID, false, &error),
            isApplicationContainerPath(path) {
@@ -139,8 +133,6 @@ enum ContainerStore {
         return nil
     }
 
-    /// Only positive removal evidence may prune a discovery hint. EACCES is
-    /// an access problem, not proof the user's saved data no longer exists.
     static func isMissingContainer(at path: String) -> Bool {
         guard !path.isEmpty else { return false }
         var info = stat()
@@ -156,7 +148,13 @@ enum ContainerStore {
             return nil
         }
 
-        let currentPath = currentAppContainerPath(bundleID: bundleID)
+        let rawCurrentPath = currentAppContainerPath(bundleID: bundleID)
+        let currentPath: String?
+        if let rawCurrentPath, isMissingContainer(at: rawCurrentPath) {
+            currentPath = nil
+        } else {
+            currentPath = rawCurrentPath
+        }
 
         func readableIdentity(_ path: String) -> ContainerPathCache.Identity? {
             guard let identity = containerPathIdentity(path) else { return nil }
@@ -172,8 +170,6 @@ enum ContainerStore {
 
         func accessibleIdentity(_ path: String) -> ContainerPathCache.Identity? {
             if let identity = readableIdentity(path) { return identity }
-            // A metadata/stat success is not proof the sandbox permits listing.
-            // Try the app's MCM activation, then the selected token backend.
             var error: NSString?
             _ = MCMActivateContainerPath(2, bundleID, false, &error)
             if let identity = readableIdentity(path) { return identity }
@@ -187,7 +183,7 @@ enum ContainerStore {
         }
 
         if let cached = resolvedPathCache.path(for: bundleID, currentPath: currentPath, validate: { path, identity in
-            accessibleIdentity(path) == identity
+            !isMissingContainer(at: path) && accessibleIdentity(path) == identity
         }) {
             log("patch: validated current container cache hit \(bundleID)")
             return cached
@@ -196,6 +192,7 @@ enum ContainerStore {
         func cacheAndReturn(_ path: String) -> String? {
             let canonical = ContainerDiscoveryMerger.canonicalPath(path)
             guard isApplicationContainerPath(canonical),
+                  !isMissingContainer(at: canonical),
                   let identity = accessibleIdentity(canonical) else { return nil }
             resolvedPathCache.store(
                 bundleID: bundleID,
@@ -207,8 +204,6 @@ enum ContainerStore {
         }
 
         if let currentPath {
-            // Do not fall back to an older, readable UUID when the live
-            // container exists but its grant is denied. Report access failure.
             return cacheAndReturn(currentPath)
         }
 
@@ -255,9 +250,6 @@ enum ContainerStore {
         let indexPathToID = requiresSandboxGrant ? worse_query_path_identifiers() : [:]
         let snapshot = launchServicesSnapshot()
         var unmappedDirs: [String] = []
-        // First pass: check authoritative index/snapshot mappings with zero
-        // per-container sandbox grants. Skip containers already known to belong
-        // to other apps so a miss does not stall granting 200+ directories.
         for dir in dirs {
             let canonical = ContainerDiscoveryMerger.canonicalPath(dir)
             guard isApplicationContainerPath(canonical),
@@ -279,7 +271,6 @@ enum ContainerStore {
             unmappedDirs.append(canonical)
         }
 
-        // Second pass: probe only unmapped/newly created containers.
         var matchedPath: String?
         var seenBundleIDs = Set<String>()
         let fm = FileManager.default
@@ -287,19 +278,18 @@ enum ContainerStore {
         let expectedPrefs = "\(bundleID).plist"
         for canonical in unmappedDirs {
             let handle = requiresSandboxGrant ? grantContainerAccess(canonical) : -1
-            defer { if handle >= 0 { SandboxAccess.release(handle) } }
             if let metadata = readContainerMetadata(containerPath: canonical),
                !metadata.bundleID.isEmpty,
                seenBundleIDs.insert(metadata.bundleID).inserted {
                 rememberResolvedContainer(bundleID: metadata.bundleID, path: canonical)
                 if metadata.bundleID == bundleID {
                     matchedPath = canonical
+                    if handle >= 0 { SandboxAccess.release(handle) }
                     break
                 }
+                if handle >= 0 { SandboxAccess.release(handle) }
                 continue
             }
-            // On iOS 27.2+, the root-owned metadata plist is unreadable;
-            // check direct saved-state / preference markers for the target.
             let libraryPath = (canonical as NSString).appendingPathComponent("Library")
             let savedStateMarker = ((libraryPath as NSString)
                 .appendingPathComponent("Saved Application State") as NSString)
@@ -310,13 +300,13 @@ enum ContainerStore {
             if fm.fileExists(atPath: savedStateMarker) || fm.fileExists(atPath: prefsMarker) {
                 rememberResolvedContainer(bundleID: bundleID, path: canonical)
                 matchedPath = canonical
+                if handle >= 0 { SandboxAccess.release(handle) }
                 break
             }
+            if handle >= 0 { SandboxAccess.release(handle) }
         }
         return matchedPath
     }
-
-    // MARK: Primary — MobileInstallation / LSApplicationWorkspace
 
     static func installedAppsFromAPI(resolveContainers: Bool = true, includeUnresolved: Bool = false) -> [InstalledApp] {
         let raw = installedAppInfo() as? [String: [String: Any]] ?? [:]
@@ -325,8 +315,6 @@ enum ContainerStore {
         var missingContainer = 0
         for (bundleID, info) in raw {
             var containerPath = info["container"] as? String ?? ""
-            // `containerURL` can be the bundle container, which is not app
-            // data. Prefer the LaunchServices store's data-container path.
             if !containerPath.isEmpty && !isApplicationContainerPath(containerPath) {
                 containerPath = ""
             }
@@ -343,7 +331,6 @@ enum ContainerStore {
                 }
             }
             if containerPath.isEmpty { missingContainer += 1 }
-            // Skip entries we cannot browse — empty path is dropped by mergers anyway.
             guard !containerPath.isEmpty || includeUnresolved else { continue }
             if !containerPath.isEmpty { rememberResolvedContainer(bundleID: bundleID, path: containerPath) }
             apps.append(InstalledApp(
@@ -399,13 +386,6 @@ enum ContainerStore {
         return identifiers
     }
 
-    /// Activate class-2 containers for many bundle IDs concurrently. The MCM
-    /// XPC round-trip (containermanagerd) is the dominant cost of a cold
-    /// scan; a bounded concurrent pool (conservative cap 4 — the private
-    /// framework's reentrancy is unverified, so keep parallelism modest)
-    /// cuts wall-clock roughly 3-4x on a device with 150+ apps. Returns
-    /// activation results keyed by bundle ID (failures map to nil) plus the
-    /// containermanagerd error strings for the stage-2 failure logs.
     static func activateContainersParallel(
         _ identifiers: [String],
         maxConcurrent: Int = 4
@@ -443,14 +423,9 @@ enum ContainerStore {
         let identifiers = identifiers ?? dynamicAppIdentifiers()
         let snapshot = launchServicesSnapshot()
         let indexPaths = requiresSandboxGrant ? worse_query_identifier_paths() : [:]
-
-        // Stage 1 (parallel): activate every class-2 container. The XPC round
-        // trips dominate; LSApplicationProxy lookups stay serial afterwards
-        // because the private-framework query is not concurrency-safe.
         let activation = activateContainersParallel(identifiers)
         let activations = activation.paths
 
-        // Stage 2 (serial): validate paths and assemble app records.
         var apps: [InstalledApp] = []
         for (index, bundleID) in identifiers.enumerated() {
             let activatedPath = activations[bundleID] ?? nil
@@ -469,11 +444,10 @@ enum ContainerStore {
 
             if activatedPath == nil && requiresSandboxGrant {
                 let handle = grantContainerAccess(containerPath)
-                defer { if handle >= 0 { SandboxAccess.release(handle) } }
-                rememberResolvedContainer(bundleID: bundleID, path: containerPath)
-            } else {
-                rememberResolvedContainer(bundleID: bundleID, path: containerPath)
+                if handle >= 0 { SandboxAccess.release(handle) }
             }
+            rememberResolvedContainer(bundleID: bundleID, path: containerPath)
+
             let known = knownApps[bundleID]
             let rawInfo = known == nil ? (appInfoForBundleID(bundleID) as? [String: Any] ?? [:]) : [:]
             let metadata = bundleMetadata[bundleID]
@@ -497,8 +471,6 @@ enum ContainerStore {
         return apps
     }
 
-    // MARK: LaunchServices store discovery
-
     static func installedAppsFromMHACandidates(
         identifiers: [String],
         bundleMetadata: [String: ApplicationBundleMetadata] = [:],
@@ -510,9 +482,6 @@ enum ContainerStore {
         }
 
         let snapshot = launchServicesSnapshot()
-        // Two-stage pass (same rationale as installedAppsFromMCM): parallel
-        // MCM activation, then serial metadata assembly. Progress callbacks
-        // fire per batch of 8 resolved apps as before.
         let activation = activateContainersParallel(identifiers)
         let activations = activation.paths
         var apps: [InstalledApp] = []
@@ -609,14 +578,6 @@ enum ContainerStore {
         }
     }
 
-    // MARK: LaunchServices store snapshot
-    //
-    // On iOS 27.2+ the container identifier xattr and the root-owned metadata
-    // plist are no longer readable, and MCM cannot always pair a path with its
-    // bundle id. lsd's CSStore keeps that pairing and lives in an Internal
-    // Daemon container, so read it there first. The parser is a Swift port of
-    // WQ Files' WQLaunchServices.m (GPL-3.0-or-later); see NOTICE.md.
-
     private struct LaunchServicesStoreCandidate {
         let url: URL
         let parentPath: String
@@ -635,11 +596,7 @@ enum ContainerStore {
     private static let launchServicesStoreMissKey = "browser.launchServicesStoreMissedAt"
     private static let launchServicesStoreMissRetry: TimeInterval = 24 * 60 * 60
 
-    /// Drops the in-memory snapshot and the "store not found" backoff. Call
-    /// when the user explicitly refreshes a screen.
     static func refreshLaunchServicesSnapshot(forgetStoreLocation: Bool = false) {
-        // These locks can be held throughout filesystem discovery and parsing.
-        // Refresh must never wait for them on the UI thread.
         dispatchPrecondition(condition: .notOnQueue(.main))
         resolvedPathCache.removeAll()
         worse_query_forget_identifier_maps()
@@ -651,8 +608,6 @@ enum ContainerStore {
         launchServicesSnapshotLock.unlock()
 
         launchServicesCatalogLock.lock()
-        // An explicit refresh must rebuild a partial catalog even when the
-        // store signature has not changed. Keep its location for a cheap retry.
         ContainerCatalogCache.clear()
         if forgetStoreLocation {
             UserDefaults.standard.removeObject(forKey: launchServicesStorePathKey)
@@ -711,7 +666,6 @@ enum ContainerStore {
             maximumBytes: LaunchServicesStore.maximumStoreBytes
         ), read.data.count >= LaunchServicesStore.minimumStoreBytes else {
             log("browser: LaunchServices store read failed or changed \(newest.url.lastPathComponent)")
-            // A concurrent lsd rewrite is transient, not a cached parse failure.
             launchServicesSnapshotCache = nil
             launchServicesActiveCandidate = nil
             return nil
@@ -748,8 +702,6 @@ enum ContainerStore {
             + Double(status.st_mtimespec.tv_nsec) / 1_000_000_000)
     }
 
-    /// Bounded, nonmapped reads reject replacement, symlinks and concurrent
-    /// rewrites before callers parse or cache bytes from private-service files.
     private static func readStableRegularFile(
         atPath path: String,
         maximumBytes: Int
@@ -822,8 +774,6 @@ enum ContainerStore {
         if let remembered = launchServicesStoreCandidate(atPath: path) {
             candidates.append(remembered)
         }
-        // Worker callers inspect only this known directory, never all daemon
-        // containers. lsd can leave the old valid store beside a newer one.
         if inspectSiblings {
             let names = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
             for name in names.sorted() where name.hasPrefix("com.apple.LaunchServices-")
@@ -837,8 +787,6 @@ enum ContainerStore {
             if left.modifiedAt != right.modifiedAt { return left.modifiedAt < right.modifiedAt }
             return left.size < right.size
         }) else {
-            // A first-paint miss may just lack a grant. Keep the directory hint
-            // so a worker can inspect its siblings before whole-device discovery.
             if inspectSiblings { UserDefaults.standard.removeObject(forKey: launchServicesStorePathKey) }
             return nil
         }
@@ -860,13 +808,6 @@ enum ContainerStore {
 
         var candidates: [LaunchServicesStoreCandidate] = []
         var visited = Set<String>()
-
-        // lsd's store lives under the Internal Daemon containers on iOS 27.
-        // System containers and the legacy locations remain as fallbacks.
-        // Container inspection runs concurrently: each probe is an
-        // independent stat/read sequence and a device can carry dozens of
-        // daemon containers, so the serial walk was a measurable chunk of
-        // the cold scan.
         let inspectLock = NSLock()
         func inspectDirectoryConcurrent(_ rawPath: String) {
             let directory = canonicalLookupPath(rawPath)
@@ -877,8 +818,6 @@ enum ContainerStore {
             }
             inspectLock.unlock()
 
-            // A root traversal grant is enough to enumerate the daemon
-            // container; the per-container Caches path may need its own.
             let handle = requiresSandboxGrant ? grantContainerAccess(directory) : -1
             defer {
                 if handle >= 0 { SandboxAccess.release(handle) }
@@ -925,12 +864,7 @@ enum ContainerStore {
         return candidates
     }
 
-    /// Cache-only lookup used for the first paint. Never searches for the store,
-    /// so it cannot block the main thread on a cold start.
     static func cachedLaunchServicesCatalog() -> ContainerCatalogSnapshot? {
-        // Deliberately lock-free: this runs on the first paint and must never
-        // wait for a background catalog rebuild. The cache file is written
-        // atomically, and a missing/mid-write file simply returns nil.
         let started = CFAbsoluteTimeGetCurrent()
         guard let newest = rememberedLaunchServicesStoreCandidate() else { return nil }
         let signature = "\(newest.url.path)|\(newest.size)|\(newest.modifiedAt.timeIntervalSince1970)|\(AppInfo.osBuild)"
@@ -944,16 +878,11 @@ enum ContainerStore {
         return snapshot
     }
 
-    /// The instant path for App Data and the cleaner: build the list straight
-    /// from lsd's database and reuse a compact on-disk catalog when the store
-    /// has not changed. No filesystem enumeration is performed here.
     static func launchServicesCatalog() -> ContainerCatalogSnapshot? {
         launchServicesCatalogLock.lock()
         defer { launchServicesCatalogLock.unlock() }
         let started = CFAbsoluteTimeGetCurrent()
 
-        // Fast path: a remembered store plus a matching compact cache needs
-        // neither a store search nor an 18 MB parse.
         if let remembered = rememberedLaunchServicesStoreCandidate(inspectSiblings: true) {
             let signature = "\(remembered.url.path)|\(remembered.size)|\(remembered.modifiedAt.timeIntervalSince1970)|\(AppInfo.osBuild)"
             if let cached = ContainerCatalogCache.load(signature: signature) {
@@ -1004,8 +933,6 @@ enum ContainerStore {
         return catalog
     }
 
-    /// App Data rows straight from the LaunchServices catalog. Version and
-    /// icon are filled in later by the API/MCM passes.
     static func installedAppsFromCatalog(
         _ catalog: ContainerCatalogSnapshot? = nil,
         includeExtensions: Bool = false
@@ -1021,8 +948,6 @@ enum ContainerStore {
         return apps(from: catalog, includeExtensions: includeExtensions)
     }
 
-    /// Supplements a partial compact catalog from paths in the already-read
-    /// store. It never enumerates inodes or activates every installed app.
     static func catalogPathSupplement(excluding paths: [String]) -> [InstalledApp] {
         guard let snapshot = launchServicesSnapshot() else { return [] }
         let root = ContainerDiscoveryMerger.canonicalPath(appDataRoot)
@@ -1052,9 +977,9 @@ enum ContainerStore {
                 continue
             }
             let handle = grantContainerAccess(path)
-            defer { if handle >= 0 { SandboxAccess.release(handle) } }
             var before = stat()
             guard lstat(path, &before) == 0, (before.st_mode & S_IFMT) == S_IFDIR else {
+                if handle >= 0 { SandboxAccess.release(handle) }
                 rejected += 1
                 continue
             }
@@ -1078,16 +1003,16 @@ enum ContainerStore {
                         ?? info?["CFBundleName"] as? String ?? ""
                 )
             } else {
-                // A raw UUID path is only a location hint, never a bundle-ID
-                // association. Existing presentation policy makes it read-only.
                 identity = ContainerIdentityResolver.fallbackIdentity(containerPath: path)
             }
             var after = stat()
             guard lstat(path, &after) == 0, (after.st_mode & S_IFMT) == S_IFDIR,
                   after.st_dev == before.st_dev, after.st_ino == before.st_ino else {
+                if handle >= 0 { SandboxAccess.release(handle) }
                 rejected += 1
                 continue
             }
+            if handle >= 0 { SandboxAccess.release(handle) }
             if UUID(uuidString: identity.bundleID) == nil {
                 identified += 1
                 rememberResolvedContainer(bundleID: identity.bundleID, path: path)
@@ -1107,11 +1032,6 @@ enum ContainerStore {
         return result
     }
 
-    /// Additive-only discovery for newly installed or reinstalled apps whose
-    /// data containers are not yet present in the LaunchServices catalog.
-    /// Uses the live containermanager identifier index and a fast direct
-    /// directory listing of `appDataRoot` (never an inode brute-force scan),
-    /// and never removes or prunes any already-discovered apps.
     static func supplementNewAppContainers(
         excluding paths: [String],
         bundleMetadata: [String: ApplicationBundleMetadata] = [:],
@@ -1158,8 +1078,6 @@ enum ContainerStore {
             )
         }
 
-        // Pass 1: Live container-manager identifier index (catches newly
-        // downloaded apps immediately before LaunchServices flushes .csstore).
         var fromIndex = 0
         for (bundleID, rawPath) in indexIDToPath {
             let path = ContainerDiscoveryMerger.canonicalPath(rawPath)
@@ -1170,21 +1088,22 @@ enum ContainerStore {
                 continue
             }
             let handle = grantContainerAccess(path)
-            defer { if handle >= 0 { SandboxAccess.release(handle) } }
             var info = stat()
             if lstat(path, &info) == 0 {
-                guard (info.st_mode & S_IFMT) == S_IFDIR else { continue }
+                guard (info.st_mode & S_IFMT) == S_IFDIR else {
+                    if handle >= 0 { SandboxAccess.release(handle) }
+                    continue
+                }
             } else if errno == ENOENT || errno == ENOTDIR {
+                if handle >= 0 { SandboxAccess.release(handle) }
                 continue
             }
+            if handle >= 0 { SandboxAccess.release(handle) }
             rememberResolvedContainer(bundleID: bundleID, path: path)
             result.append(makeIdentifiedApp(bundleID: bundleID, path: path))
             fromIndex += 1
         }
 
-        // Pass 2: Fast direct listing of `appDataRoot` (no inode walk) to pick
-        // up any freshly created container directories missed by both .csstore
-        // and the index.
         let rootHandle = requiresSandboxGrant ? grantContainerAccess(appDataRoot) : -1
         let rootEntries = (try? FileManager.default.contentsOfDirectory(atPath: appDataRoot)) ?? []
         if rootHandle >= 0 { SandboxAccess.release(rootHandle) }
@@ -1201,11 +1120,14 @@ enum ContainerStore {
                 continue
             }
             let handle = requiresSandboxGrant ? grantContainerAccess(path) : -1
-            defer { if handle >= 0 { SandboxAccess.release(handle) } }
             var info = stat()
             if lstat(path, &info) == 0 {
-                guard (info.st_mode & S_IFMT) == S_IFDIR else { continue }
+                guard (info.st_mode & S_IFMT) == S_IFDIR else {
+                    if handle >= 0 { SandboxAccess.release(handle) }
+                    continue
+                }
             } else if errno == ENOENT || errno == ENOTDIR {
+                if handle >= 0 { SandboxAccess.release(handle) }
                 continue
             }
 
@@ -1259,6 +1181,7 @@ enum ContainerStore {
                     ))
                 }
             }
+            if handle >= 0 { SandboxAccess.release(handle) }
             fromDisk += 1
         }
 
@@ -1299,10 +1222,6 @@ enum ContainerStore {
                 }
                 identifiers.append(bundleID)
             }
-            // The snapshot already gives us the path->id mapping. Re-reading
-            // the same 18 MB store here cost several seconds on every tab
-            // switch; only fall back to the raw store scan if the snapshot
-            // produced nothing.
             if !identifiers.isEmpty {
                 log(
                     "browser: LaunchServices identifiers=\(identifiers.count) " +
@@ -1339,17 +1258,12 @@ enum ContainerStore {
 
         let systemDirectories = enumerateDirectoriesWithTraversalGrant(path: systemDataRoot)
         for directory in systemDirectories {
-            // Attempt the raw metadata read even without a traversal grant:
-            // it succeeds when the sandbox escape is active, which is the
-            // only path left when MCM/bad_query grants are denied.
             guard readContainerMetadata(containerPath: directory)?.bundleID == "com.apple.lsd" else {
                 continue
             }
             addCachePath((directory as NSString).appendingPathComponent("Library/Caches"))
         }
 
-        // Older and Simulator layouts keep the same store outside the MCM
-        // service-container layout. They are harmless fallbacks on device.
         addCachePath("/var/db/lsd")
         addCachePath("/var/mobile/Library/Caches")
 
@@ -1368,9 +1282,6 @@ enum ContainerStore {
                     log("browser: LaunchServices traversal grant failed \(cachePath) -> \(handle)")
                     continue
                 }
-            }
-            defer {
-                if handle >= 0 { SandboxAccess.release(handle) }
             }
 
             let names = (try? FileManager.default.contentsOfDirectory(atPath: cachePath)) ?? []
@@ -1393,14 +1304,13 @@ enum ContainerStore {
                 }
                 log("browser: LaunchServices store \(name) bytes=\(data.count) candidates=\(identifiers.count)")
             }
+            if handle >= 0 { SandboxAccess.release(handle) }
         }
 
         log("browser: LaunchServices store total candidates=\(identifiers.count)")
         return identifiers
     }
 
-    /// Canonical form used by the container-manager identifier map, which
-    /// spells the /var alias as /private/var.
     static func canonicalLookupPath(_ path: String) -> String {
         let clean = path.hasSuffix("/") && path.count > 1 ? String(path.dropLast()) : path
         if clean == "/var" || clean.hasPrefix("/var/") {
@@ -1412,15 +1322,11 @@ enum ContainerStore {
     static func isApplicationContainerPath(_ path: String) -> Bool {
         let canonicalRoot = ContainerDiscoveryMerger.canonicalPath(appDataRoot)
         let canonicalPath = ContainerDiscoveryMerger.canonicalPath(path)
-        // A container is one UUID directly under the application root.
-        // A UUID-named descendant is app content, not another container.
         guard (canonicalPath as NSString).deletingLastPathComponent == canonicalRoot else {
             return false
         }
         return UUID(uuidString: (canonicalPath as NSString).lastPathComponent) != nil
     }
-
-    // MARK: Filesystem discovery
 
     static func enumerateDirectories(
         path: String,
@@ -1436,8 +1342,6 @@ enum ContainerStore {
             return names.map { (clean as NSString).appendingPathComponent($0) }
         }
 
-        // Same directory/inode fallback as 3106, with bounded parallel workers.
-        // Sparse fsgetpath samples cannot prove a safe lower scan ceiling.
         let wantsPrivatePrefix = clean.hasPrefix("/private/")
         let leaked = Pathleak.list(
             directory: clean,
@@ -1445,8 +1349,6 @@ enum ContainerStore {
             token: token,
             progress: progress
         )
-        // bad_query_list uses the same fsgetpath range; repeating it after an
-        // empty result only doubles the scan and removes cancellation support.
         log("enumerate: pathleak for \(clean) -> \(leaked.count) entries")
         return wantsPrivatePrefix ? leaked.map { "/private" + $0 } : leaked
     }
@@ -1516,15 +1418,11 @@ enum ContainerStore {
     private static var filesystemCacheGeneration: UInt64 = 0
     private static let filesystemContainerCacheTTL: TimeInterval = 10
 
-    /// The Files tab and the Cleaner both need the same app list. Without a
-    /// short cache, switching tabs re-runs the 6-13 second inode scan twice.
     static func containersFromFilesystem(
         refresh: Bool = false,
         token: ScanToken? = nil,
         progress: ((Int64, Int64) -> Void)? = nil
     ) -> [InstalledApp] {
-        // Files and Cleaner can request discovery at the same time. Only one
-        // expensive sweep runs; the second caller rechecks the completed cache.
         filesystemDiscoveryLock.lock()
         defer { filesystemDiscoveryLock.unlock() }
         if token?.isCancelled == true { return [] }
@@ -1588,7 +1486,6 @@ enum ContainerStore {
             if lstat(dir, &info) == 0 {
                 guard (info.st_mode & S_IFMT) == S_IFDIR else { return nil }
             } else if errno == ENOENT || errno == ENOTDIR {
-                // Inode enumeration can race with uninstall/removal.
                 return nil
             }
             if let bundleID = snapshot?.bundleID(forContainerPath: dir),
@@ -1622,9 +1519,6 @@ enum ContainerStore {
     ) -> InstalledApp? {
         guard UUID(uuidString: fallback.bundleID) != nil else { return fallback }
 
-        // LaunchServices is the strongest source on iOS 27.2+: it pairs the
-        // container path with its bundle id directly, without MCM, the
-        // identifier xattr, or the root-owned metadata plist.
         if let snapshot = launchServicesSnapshot(),
            let mappedID = snapshot.bundleID(forContainerPath: fallback.containerPath),
            ContainerBundleCandidateResolver.isValidBundleIdentifier(mappedID),
@@ -1642,8 +1536,6 @@ enum ContainerStore {
             )
         }
 
-        // iOS 27.2: path → identifier from containermanager is the most
-        // reliable source once the xattr and metadata plist are unavailable.
         if let mappedID = worse_query_path_identifiers()[canonicalLookupPath(fallback.containerPath)],
            ContainerBundleCandidateResolver.isValidBundleIdentifier(mappedID),
            !mappedID.hasPrefix("systemgroup.") {
@@ -1660,9 +1552,6 @@ enum ContainerStore {
             )
         }
 
-        // Read the MCM metadata plist directly. With the sandbox escape
-        // active the raw read succeeds even when every MCM/bad_query grant
-        // is denied; without it the read simply fails and we fall through.
         if let metadata = readContainerMetadata(containerPath: fallback.containerPath) {
             let bundleID = metadata.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
             if ContainerBundleCandidateResolver.isValidBundleIdentifier(bundleID),
@@ -1803,10 +1692,6 @@ enum ContainerStore {
         knownApps: [InstalledApp],
         launchServicesIdentifiers: Set<String> = []
     ) -> [InstalledApp] {
-        // A paths-only snapshot has no compact catalog. Protect its hints here
-        // too, rather than relying on the caller's nonempty-catalog fast path.
-        // Preference/state filenames must not turn an unpaired or conflicting
-        // store path into a trusted application identity.
         let unverifiedStorePaths: Set<String>
         if let snapshot = launchServicesSnapshot() {
             unverifiedStorePaths = Set(snapshot.containerPaths.filter {
@@ -1817,7 +1702,7 @@ enum ContainerStore {
         }
         let knownByBundleID = Dictionary(knownApps.map { ($0.bundleID, $0) }, uniquingKeysWith: { first, _ in first })
         var inferredCount = 0
-        let result = apps.enumerated().map { index, app -> InstalledApp in
+        let result = apps.enumerated().map { _, app -> InstalledApp in
             guard UUID(uuidString: app.bundleID) != nil,
                   !unverifiedStorePaths.contains(ContainerDiscoveryMerger.canonicalPath(app.containerPath).uppercased()),
                   let inferred = autoreleasepool(invoking: {
@@ -1839,8 +1724,6 @@ enum ContainerStore {
         log("browser: inferred identities for \(inferredCount)/\(apps.count) merged containers; unresolved=\(unresolvedCount)")
         return result
     }
-
-    // MARK: File browsing
 
     static func canListDirectory(at path: String) -> Bool {
         guard let directory = opendir(path) else { return false }
@@ -1885,8 +1768,6 @@ enum ContainerStore {
             let full = basePath + name
             var st = stat()
             guard stat(full, &st) == 0 else {
-                // read-directory permission does not imply permission to stat
-                // each child. Preserve names instead of inventing an empty dir.
                 entries.append(FileEntry(name: name, path: full,
                     isDirectory: entryPtr.pointee.d_type == UInt8(DT_DIR), size: -1))
                 continue
