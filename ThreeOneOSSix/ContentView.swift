@@ -148,9 +148,13 @@ enum ContainerStore {
             return nil
         }
 
-        let rawCurrentPath = currentAppContainerPath(bundleID: bundleID)
-        let currentPathMissing = rawCurrentPath.map { isMissingContainer(at: $0) } ?? false
-        let currentPath: String? = currentPathMissing ? nil : rawCurrentPath
+        let liveCurrentPath = currentAppContainerPath(bundleID: bundleID)
+        let validLiveCurrentPath: String? = {
+            guard let path = liveCurrentPath, !isMissingContainer(at: path) else {
+                return nil
+            }
+            return path
+        }()
 
         func readableIdentity(_ path: String) -> ContainerPathCache.Identity? {
             guard !isMissingContainer(at: path),
@@ -167,9 +171,6 @@ enum ContainerStore {
 
         func accessibleIdentity(_ path: String) -> ContainerPathCache.Identity? {
             if let identity = readableIdentity(path) { return identity }
-            var error: NSString?
-            _ = MCMActivateContainerPath(2, bundleID, false, &error)
-            if let identity = readableIdentity(path) { return identity }
             if let prepareAccess {
                 prepareAccess(path)
                 return readableIdentity(path)
@@ -179,11 +180,14 @@ enum ContainerStore {
             return readableIdentity(path)
         }
 
-        if !currentPathMissing,
-           let cached = resolvedPathCache.path(for: bundleID, currentPath: currentPath, validate: { path, identity in
-               !isMissingContainer(at: path) && accessibleIdentity(path) == identity
-           }) {
-            log("patch: validated current container cache hit \(bundleID)")
+        if let cached = resolvedPathCache.path(
+            for: bundleID,
+            currentPath: validLiveCurrentPath,
+            validate: { path, identity in
+                !isMissingContainer(at: path) && accessibleIdentity(path) == identity
+            }
+        ) {
+            log("patch: validated cached container hit \(bundleID)")
             return cached
         }
 
@@ -201,7 +205,7 @@ enum ContainerStore {
             return canonical
         }
 
-        if let currentPath {
+        if let currentPath = validLiveCurrentPath {
             return cacheAndReturn(currentPath)
         }
 
