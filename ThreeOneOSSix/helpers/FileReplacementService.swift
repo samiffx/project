@@ -71,7 +71,7 @@ struct FileReplacementResult: Equatable {
 }
 
 enum FileReplacementService {
-    private static let chunkSize = 1_024 * 1_024
+    private static let maxSourceBytes: Int64 = 512 * 1_024 * 1_024
 
     static func replace(
         target targetURL: URL,
@@ -102,41 +102,24 @@ enum FileReplacementService {
                 != sourceURL.standardizedFileURL.resolvingSymlinksInPath() else {
             throw FileReplacementError.sameFile
         }
-        try BackupCenter.shared.createVersionSnapshot(
-            target: targetURL,
-            feature: .file,
-            reason: "replace \(targetURL.lastPathComponent)"
-        )
-        let targetAttributes = try fileManager.attributesOfItem(atPath: targetURL.path)
-        let stagingURL = targetURL.deletingLastPathComponent()
-            .appendingPathComponent(".5013-replacement-\(UUID().uuidString)")
-        let stagingAttributes = retainedAttributes(from: targetAttributes)
-        guard fileManager.createFile(
-            atPath: stagingURL.path,
-            contents: nil,
-            attributes: stagingAttributes
-        ) else {
+        if let size = sourceValues.fileSize, Int64(size) > maxSourceBytes {
+            throw FileReplacementError.sourceTooLarge
+        }
+
+        let data: Data
+        do {
+            data = try Data(contentsOf: sourceURL, options: .mappedIfSafe)
+        } catch {
             throw FileReplacementError.replacementFailed
         }
-        defer { try? fileManager.removeItem(at: stagingURL) }
 
-        var copied: Int64 = 0
         do {
-            let source = try FileHandle(forReadingFrom: sourceURL)
-            let staging = try FileHandle(forWritingTo: stagingURL)
-            defer {
-                try? source.close()
-                try? staging.close()
-            }
-            while let data = try source.read(upToCount: chunkSize), !data.isEmpty {
-                let (nextCount, overflow) = copied.addingReportingOverflow(Int64(data.count))
-                guard !overflow else {
-                    throw FileReplacementError.sourceTooLarge
-                }
-                copied = nextCount
-                try staging.write(contentsOf: data)
-            }
-            try staging.synchronize()
+            _ = try VerifiedFileWriter.write(
+                data,
+                to: targetURL,
+                feature: .file,
+                reason: "replace \(targetURL.lastPathComponent)"
+            )
         } catch let error as FileReplacementError {
             throw error
         } catch {
@@ -152,10 +135,7 @@ enum FileReplacementService {
               currentValues.isDirectory != true else {
             throw FileReplacementError.symbolicLinkUnsupported
         }
-        guard rename(stagingURL.path, targetURL.path) == 0 else {
-            throw FileReplacementError.replacementFailed
-        }
-        return FileReplacementResult(targetURL: targetURL, byteCount: copied)
+        return FileReplacementResult(targetURL: targetURL, byteCount: Int64(data.count))
     }
 
     private static func values(
@@ -169,18 +149,5 @@ enum FileReplacementService {
         } catch {
             throw missingError
         }
-    }
-
-    private static func retainedAttributes(
-        from attributes: [FileAttributeKey: Any]
-    ) -> [FileAttributeKey: Any] {
-        var result: [FileAttributeKey: Any] = [:]
-        if let permissions = attributes[.posixPermissions] {
-            result[.posixPermissions] = permissions
-        }
-        if let protection = attributes[.protectionKey] {
-            result[.protectionKey] = protection
-        }
-        return result
     }
 }
