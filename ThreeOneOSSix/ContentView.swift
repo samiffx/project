@@ -1792,14 +1792,13 @@ struct ContentView: View {
             }
         }
 
-        // 4. LaunchServices snapshot map
-        if let snapshot = ContainerStore.launchServicesSnapshot() {
+        // 4. LaunchServices snapshot map + traversal grant scan
+        let snapshot = ContainerStore.launchServicesSnapshot()
+        if let snapshot {
             addRoot(snapshot.containerPath(forBundleID: bundleID))
         }
 
-        // 5. Enumerate appDataRoot using ContainerStore's traversal grant (works on iOS 26+ when sandbox grant is active)
         let dirs = ContainerStore.enumerateDirectoriesWithTraversalGrant(path: ContainerStore.appDataRoot)
-        let snapshot = ContainerStore.launchServicesSnapshot()
         for dir in dirs {
             let canonical = ContainerDiscoveryMerger.canonicalPath(dir)
             guard ContainerStore.isApplicationContainerPath(canonical),
@@ -1942,6 +1941,7 @@ struct ContentView: View {
         let targets = resolvedTargetURLs(for: patch, fallbackBundleID: fallbackBundleID)
 
         var replacedCount = 0
+        var inplaceCount = 0
         var replaceErrors: [String] = []
         let patchData = try Data(contentsOf: fileURL, options: .mappedIfSafe)
 
@@ -1949,28 +1949,33 @@ struct ContentView: View {
             for targetURL in targets {
                 let parentDir = targetURL.deletingLastPathComponent()
                 let parentGrant = ContainerStore.grantContainerAccess(parentDir.path)
-                defer { if parentGrant >= 0 { SandboxAccess.release(parentGrant) } }
 
-                guard fm.fileExists(atPath: targetURL.path) else { continue }
+                guard fm.fileExists(atPath: targetURL.path) else {
+                    if parentGrant >= 0 { SandboxAccess.release(parentGrant) }
+                    continue
+                }
+
                 do {
-                    _ = try FileReplacementService.replace(target: targetURL, with: fileURL, fileManager: fm)
+                    _ = try VerifiedFileWriter.write(
+                        patchData,
+                        to: targetURL,
+                        feature: .patch,
+                        reason: "patch \(patch.name)",
+                        containerPath: roots.first,
+                        bundleID: effectiveBundle
+                    )
                     replacedCount += 1
+                    inplaceCount += 1
                 } catch {
-                    // Fallback to VerifiedFileWriter (in-place write with BackupCenter snapshot + journal)
                     do {
-                        _ = try VerifiedFileWriter.write(
-                            patchData,
-                            to: targetURL,
-                            feature: .patch,
-                            reason: "patch \(patch.name)",
-                            containerPath: roots.first,
-                            bundleID: effectiveBundle
-                        )
+                        _ = try FileReplacementService.replace(target: targetURL, with: fileURL, fileManager: fm)
                         replacedCount += 1
-                    } catch let writeErr {
-                        replaceErrors.append("\(targetURL.lastPathComponent): \(writeErr.localizedDescription)")
+                    } catch let replaceErr {
+                        replaceErrors.append("\(targetURL.lastPathComponent): \(replaceErr.localizedDescription)")
                     }
                 }
+
+                if parentGrant >= 0 { SandboxAccess.release(parentGrant) }
             }
         }
 
@@ -1985,7 +1990,7 @@ struct ContentView: View {
             return "Staged \(patch.name); replace failed: \(replaceErrors.joined(separator: "; "))"
         }
         if replacedCount > 0 {
-            return "Replaced \(replacedCount) target file(s) for \(patch.name)."
+            return "Replaced \(replacedCount) target file(s) (inplace=\(inplaceCount)) for \(patch.name)."
         }
         if roots.isEmpty {
             let sbStatus = KernelExploit.requiresSandboxEscape
@@ -2233,3 +2238,4 @@ struct FluoriteBackgroundView: View {
         }
     }
 }
+
