@@ -11,18 +11,14 @@ enum BackupFeature: String, Codable, CaseIterable, Identifiable {
     case file
     case wallpaper
     case manual
-    /// Migration engine (folder copy, config-apply, launch artwork).
     case migration
 
     var id: String { rawValue }
 }
 
 enum BackupKind: String, Codable, CaseIterable {
-    /// The first version of a target this app ever saw. Never overwritten.
     case original
-    /// A snapshot taken immediately before a write.
     case version
-    /// A user-created restore point.
     case manual
 }
 
@@ -30,11 +26,9 @@ struct BackupRecord: Codable, Identifiable, Equatable {
     let id: UUID
     let kind: BackupKind
     let feature: BackupFeature
-    /// Absolute path of the file this record protects.
     let targetPath: String
     let containerPath: String?
     let bundleID: String?
-    /// Path relative to the backup root, e.g. `Versions/.../payload`.
     let payloadRelativePath: String
     let sha256: String
     let byteCount: Int64
@@ -121,11 +115,6 @@ extension BackupError: LocalizedError {
 
 // MARK: - Backup center
 
-/// Storage for originals, per-write versions and manual restore points.
-///
-/// All writes in the app are expected to go through `VerifiedFileWriter`,
-/// which snapshots the target before touching it. The center is deliberately
-/// Foundation-only so the policy can be exercised by the macOS test harness.
 final class BackupCenter {
     static let shared = BackupCenter()
 
@@ -221,13 +210,6 @@ final class BackupCenter {
         try? mutableRoot.setResourceValues(values)
     }
 
-    // MARK: Queries
-
-    /// Re-read the manifest from disk. Full-backup restore overwrites
-    /// manifest.json behind this instance's back; without this call the
-    /// stale in-memory manifest would be persisted over the restored one
-    /// by the next verified write, silently dropping every reinstalled
-    /// record.
     func reloadFromDisk() {
         lock.lock()
         defer { lock.unlock() }
@@ -293,8 +275,6 @@ final class BackupCenter {
             purgeVersionsLocked()
         }
     }
-
-    // MARK: Snapshotting
 
     @discardableResult
     func recordOriginalIfNeeded(
@@ -537,8 +517,6 @@ final class BackupCenter {
         return record
     }
 
-    // MARK: Restore / delete / pin
-
     func restore(_ suppliedRecord: BackupRecord) throws {
         lock.lock()
         defer { lock.unlock() }
@@ -555,7 +533,6 @@ final class BackupCenter {
         let target = URL(fileURLWithPath: record.targetPath)
         var beforeRestore: BackupRecord?
         if fileManager.fileExists(atPath: target.path) {
-            // Make the restore itself undoable before touching the target.
             beforeRestore = try createVersionLocked(
                 target: target,
                 feature: record.feature,
@@ -651,8 +628,6 @@ final class BackupCenter {
         try saveManifestLocked()
     }
 
-    // MARK: Journals
-
     func beginJournal(
         target: URL,
         feature: BackupFeature,
@@ -708,7 +683,6 @@ final class BackupCenter {
         }.sorted { $0.createdAt > $1.createdAt }
     }
 
-    /// Restores every unfinished journal's backup. Returns the restored count.
     @discardableResult
     func recoverPendingJournals() -> Int {
         lock.lock()
@@ -724,11 +698,6 @@ final class BackupCenter {
         return restored
     }
 
-    // MARK: Writing
-
-    /// Writes in place, preserving the target's inode, owner and xattrs.
-    /// Missing targets are created atomically. The caller is responsible for
-    /// having a backup when the target already exists.
     func writeDataInPlace(
         _ data: Data,
         to target: URL,
@@ -828,15 +797,11 @@ final class BackupCenter {
         reportProgress(offset)
     }
 
-    // MARK: Internals
-
     private func prepareNewOriginalDirectory(_ directory: URL) throws {
         var info = stat()
         if lstat(directory.path, &info) == 0 {
             guard (info.st_mode & S_IFMT) == S_IFDIR,
                   try fileManager.contentsOfDirectory(atPath: directory.path).isEmpty else {
-                // An invalid/missing manifest or record.json must not turn an
-                // existing first-original payload into permission to replace it.
                 throw BackupError.backupVerificationFailed("an unindexed original backup already exists")
             }
         } else if errno != ENOENT {
@@ -863,10 +828,6 @@ final class BackupCenter {
         }
     }
 
-    /// Record/file identity validation follows GestaltX's metadata hardening
-    /// (4583b2788e6fecc056ea310b4ce76b1962be55de). 5013 uses record.json inside
-    /// each payload directory instead of UUID-named metadata files, so validate
-    /// that metadata, the manifest's authoritative record, and its path together.
     private func authoritativeRecordLocked(_ supplied: BackupRecord) throws -> BackupRecord {
         guard let stored = manifest.records.first(where: { $0.id == supplied.id }) else {
             throw BackupError.recordMissing(supplied.id.uuidString)
@@ -908,9 +869,6 @@ final class BackupCenter {
                 throw BackupError.backupVerificationFailed("backup payload contains a symlink or nonregular entry")
             }
         }
-        // Each path component was checked without following symlinks. Requiring
-        // an actual payload filename also prevents an entry naming a whole
-        // bucket or the backup root from becoming a recursive-delete target.
         let metadataURL = current.deletingLastPathComponent().appendingPathComponent("record.json")
         let metadata = try Self.decoder.decode(BackupRecord.self, from: readBoundedMetadata(at: metadataURL))
         guard metadata.id == record.id, metadata.kind == record.kind, metadata.feature == record.feature,
@@ -924,9 +882,6 @@ final class BackupCenter {
                 == record.createdAt.timeIntervalSince1970.rounded(.down) else {
             throw BackupError.backupVerificationFailed("backup record does not match its payload metadata")
         }
-        // Pinning intentionally lives in the manifest; setPinned does not
-        // rewrite immutable payload metadata. Automatic retention honors that
-        // authoritative manifest value, as it did before this validation.
         return current
     }
 
@@ -971,9 +926,6 @@ final class BackupCenter {
         }) else {
             throw BackupError.backupVerificationFailed("backup directory is shared by another record")
         }
-        // unlink never recursively removes a directory and never follows a
-        // final symlink. Unknown siblings remain intact; rmdir succeeds only
-        // when this individual record directory is completely empty.
         guard unlink(payload.path) == 0 || errno == ENOENT else {
             throw BackupError.backupFailed("could not remove backup payload")
         }
@@ -1200,8 +1152,6 @@ final class BackupCenter {
         var keptPerTarget: [String: Int] = [:]
         var removal: [BackupRecord] = []
         let cutoff = Date().addingTimeInterval(-30 * 24 * 60 * 60)
-        // An unfinished write still needs its preimage even if later writes
-        // exceed the normal retention limit before the user requests recovery.
         let pendingRecordIDs = Set(pendingJournals().compactMap { recordForJournalLocked($0)?.id })
 
         for record in versions {
@@ -1248,9 +1198,6 @@ final class BackupCenter {
 // MARK: - Verified writer
 
 enum VerifiedFileWriter {
-    /// Backs up the current file, writes the new bytes in place, verifies them,
-    /// and returns the pre-write version. Throws before writing if the backup
-    /// cannot be created.
     @discardableResult
     static func write(
         _ data: Data,
@@ -1318,12 +1265,6 @@ enum VerifiedFileWriter {
         }
     }
 
-    /// Fast transactional target write for callers (like `PatchTransaction.apply`)
-    /// that already persist an independent pre-image backup + crash journal.
-    /// Avoids duplicate version snapshots, duplicate journals, and per-file fsync
-    /// stalls inside multi-file batches while still validating symlink safety,
-    /// recording `.original` in `BackupCenter` once per target, and read-back
-    /// verifying the written SHA-256.
     static func writeInTransaction(
         _ data: Data,
         to target: URL,
